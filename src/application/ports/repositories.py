@@ -1,21 +1,20 @@
 """Contratos de repositórios (Portas de Saída - Clean Architecture - Camada 2)."""
 
+from collections.abc import Iterator
 from datetime import date, datetime
-from typing import Any, Protocol
+from typing import Protocol
 from uuid import UUID
 
 from src.application.dto.question_dto import DueQuestionItemDTO
 from src.domain.entities import (
+    Deck,
     Flashcard,
-    FlashcardPoolSession,
     KnowledgeSource,
     Question,
     ReviewAuditLog,
     StudyEdge,
     StudyMap,
     StudyNode,
-    Subject,
-    Topic,
     User,
     UserQuestionProgress,
 )
@@ -45,69 +44,49 @@ class IUserRepository(Protocol):
         ...
 
 
-class ISubjectRepository(Protocol):
-    """Porta de persistência para Matérias."""
+class IDeckRepository(Protocol):
+    """Porta de persistência para Baralhos e Sub-baralhos de Flashcards."""
 
-    def save(self, subject: Subject) -> None:
-        """Persiste ou atualiza uma matéria."""
+    def save(self, deck: Deck) -> Deck:
+        """Persiste ou atualiza um baralho."""
         ...
 
-    def get_by_id(self, subject_id: UUID) -> Subject | None:
-        """Busca uma matéria pelo seu UUID."""
+    def get_by_id(self, deck_id: UUID) -> Deck | None:
+        """Busca um baralho pelo seu UUID."""
         ...
 
-    def list_all(self) -> list[Subject]:
-        """Lista todas as matérias cadastradas."""
+    def list_by_owner(self, owner_id: UUID) -> list[Deck]:
+        """Lista todos os baralhos do usuário."""
         ...
 
-    def list_by_owner(self, owner_id: UUID) -> list[Subject]:
-        """Lista todas as matérias pertencentes a um determinado usuário."""
+    def get_descendant_ids(self, owner_id: UUID, deck_id: UUID) -> list[UUID]:
+        """Retorna [deck_id] seguido pelos UUIDs de todos os sub-baralhos descendentes."""
         ...
 
-    def list_accessible(self, user_id: UUID) -> list[Subject]:
-        """Lista matérias acessíveis pelo usuário (próprias ou públicas)."""
+    def exists_sibling_by_name(
+        self,
+        owner_id: UUID,
+        parent_id: UUID | None,
+        name: str,
+        exclude_id: UUID | None = None,
+    ) -> bool:
+        """Verifica existência de baralho irmão com mesmo nome (case-insensitive)."""
         ...
 
-    def exists_by_name(self, name: str, owner_id: UUID | None = None) -> bool:
-        """Verifica se já existe matéria com o nome informado no escopo do proprietário."""
-        ...
-
-    def list_all_with_topics(
-        self, user_id: UUID | None = None
-    ) -> list[tuple[Subject, list[Topic]]]:
-        """Lista matérias acompanhadas de seus respectivos temas em lote (sem N+1)."""
-        ...
-
-
-class ITopicRepository(Protocol):
-    """Porta de persistência para Temas."""
-
-    def save(self, topic: Topic) -> None:
-        """Persiste ou atualiza um tema."""
-        ...
-
-    def get_by_id(self, topic_id: UUID) -> Topic | None:
-        """Busca um tema pelo seu UUID."""
-        ...
-
-    def list_by_subject(self, subject_id: UUID) -> list[Topic]:
-        """Lista todos os temas pertencentes a uma matéria."""
-        ...
-
-    def exists_by_name(self, subject_id: UUID, name: str) -> bool:
-        """Verifica se já existe tema com o nome no escopo da matéria."""
+    def delete(self, deck_id: UUID) -> None:
+        """Remove o baralho e seus sub-baralhos/cartões em cascata."""
         ...
 
 
 class IFlashcardRepository(Protocol):
-    """Porta de persistência para Flashcards."""
+    """Porta de persistência para Flashcards com agendamento FSRS."""
 
-    def save(self, flashcard: Flashcard) -> None:
+    def save(self, flashcard: Flashcard) -> Flashcard:
         """Persiste ou atualiza um único flashcard."""
         ...
 
-    def save_all(self, flashcards: list[Flashcard]) -> None:
-        """Persiste em lote uma lista de flashcards (útil para rebalanceamento e shuffle)."""
+    def save_all(self, flashcards: list[Flashcard]) -> list[Flashcard]:
+        """Persiste em lote uma lista de flashcards."""
         ...
 
     def get_by_id(self, flashcard_id: UUID) -> Flashcard | None:
@@ -118,93 +97,61 @@ class IFlashcardRepository(Protocol):
         """Exclui permanentemente um flashcard."""
         ...
 
-    def list_pool(
+    def list_by_owner(self, owner_id: UUID) -> list[Flashcard]:
+        """Lista todos os flashcards do usuário."""
+        ...
+
+    def list_by_deck_ids(
         self,
-        subject_id: UUID | None,
-        topic_id: UUID | None,
-        limit: int | None = None,
-        min_position: int | None = None,
-        offset: int | None = None,
+        owner_id: UUID,
+        deck_ids: list[UUID],
+        state: str | None = None,
+        suspended: bool | None = None,
+        query: str | None = None,
+        tag: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[Flashcard]:
-        """Lista os cards da pool ordenados por position ASC com filtros opcionais e paginação."""
+        """Lista e filtra flashcards de uma lista de baralhos."""
         ...
 
-    def count_pool(self, subject_id: UUID | None, topic_id: UUID | None) -> int:
-        """Retorna o total de cards na pool sob os filtros fornecidos."""
+    def count_stats_by_deck(self, owner_id: UUID, now: datetime) -> dict[UUID, dict[str, int]]:
+        """Retorna contagens (new, learning, review, total, suspended) por deck_id."""
         ...
 
-    def count_by_subjects(self) -> dict[UUID, int]:
-        """Retorna contagem de cards agrupados por subject_id em uma única query com GROUP BY."""
-        ...
-
-    def count_by_topics(self) -> dict[UUID, int]:
-        """Retorna contagem de cards agrupados por topic_id em uma única query com GROUP BY."""
-        ...
-
-
-class ISessionRepository(Protocol):
-    """Porta de persistência para o estado das sessões de estudo."""
-
-    def get_active_session(
-        self,
-        subject_id: UUID | None,
-        topic_id: UUID | None,
-        user_id: UUID | None = None,
-    ) -> FlashcardPoolSession | None:
-        """Recupera a sessão ativa para a combinação de filtros e usuário."""
-        ...
-
-    def get_by_id(self, session_id: UUID) -> FlashcardPoolSession | None:
-        """Recupera uma sessão de estudo pelo seu UUID."""
-        ...
-
-    def save_session(self, session: FlashcardPoolSession) -> None:
-        """Persiste ou atualiza o estado da sessão de estudo."""
-        ...
-
-
-class IStudyEventRepository(Protocol):
-    """Porta para histórico append-only de eventos de estudo (study_events)."""
-
-    def bulk_insert(self, events: list[dict[str, Any]]) -> int:
-        """Insere lote de eventos com idempotência (ON CONFLICT DO NOTHING)."""
-        ...
-
-    def list_by_user(self, user_id: UUID, limit: int = 100) -> list[dict[str, Any]]:
-        """Lista eventos históricos de um usuário ordenados cronologicamente."""
-        ...
-
-    def anonymize_user_events(self, user_id: UUID) -> int:
-        """Anonimiza eventos desvinculando user_id e device_id (LGPD Art. 16, IV / 18, VI)."""
+    def get_study_candidates(
+        self, owner_id: UUID, deck_ids: list[UUID], learn_ahead_cutoff: datetime
+    ) -> list[Flashcard]:
+        """Retorna cartões ativos elegíveis para estudo na sessão atual."""
         ...
 
 
 class IQuestionRepository(Protocol):
-    """Porta de persistência para o Catálogo de Perguntas Abertas."""
+    """Porta de persistência para Perguntas Abertas vinculadas a Nós RPG."""
 
     def save(self, question: Question) -> None:
-        """Persiste ou atualiza uma pergunta no catálogo."""
+        """Persiste ou atualiza uma pergunta."""
         ...
 
     def get_by_id(self, question_id: UUID) -> Question | None:
         """Busca uma pergunta pelo seu UUID primário."""
         ...
 
-    def list_by_topic(self, topic_id: UUID) -> list[Question]:
-        """Lista todas as perguntas pertencentes a um determinado tema."""
+    def list_by_node(self, node_id: UUID) -> list[Question]:
+        """Lista todas as perguntas vinculadas a um nó da árvore."""
         ...
 
-    def list_by_node(self, node_id: UUID) -> list[Question]:
-        """Lista todas as perguntas vinculadas a um determinado nó da árvore."""
+    def list_by_owner(self, owner_id: UUID) -> list[Question]:
+        """Lista todas as perguntas pertencentes ao usuário."""
         ...
 
     def delete(self, question_id: UUID) -> None:
-        """Exclui permanentemente uma pergunta do catálogo."""
+        """Exclui permanentemente uma pergunta."""
         ...
 
 
 class IQuestionProgressRepository(Protocol):
-    """Porta de persistência para o Histórico e Progresso Individual no SRS."""
+    """Porta de persistência para o Progresso FSRS de Perguntas Abertas."""
 
     def save(self, progress: UserQuestionProgress) -> None:
         """Persiste ou atualiza o progresso individual de uma pergunta."""
@@ -213,222 +160,171 @@ class IQuestionProgressRepository(Protocol):
     def get_by_user_and_question(
         self, user_id: UUID, question_id: UUID
     ) -> UserQuestionProgress | None:
-        """Busca o registro de progresso para a combinação de usuário e pergunta."""
+        """Busca o progresso para a combinação usuário + pergunta."""
         ...
 
     def get_due_questions(
         self,
         user_id: UUID,
-        reference_date: date,
-        subject_id: UUID | None = None,
-        topic_id: UUID | None = None,
+        now: datetime,
+        learn_ahead_cutoff: datetime,
+        map_id: UUID | None = None,
+        node_id: UUID | None = None,
         limit: int = 50,
     ) -> list[DueQuestionItemDTO]:
-        """Retorna a fila de perguntas pendentes para a data informada em consulta única sem N+1."""
+        """Retorna a fila de perguntas pendentes ordenadas por prioridade Anki."""
         ...
 
-    def count_due_questions(self, user_id: UUID, reference_date: date) -> int:
-        """Retorna o total de perguntas pendentes para o badge dinâmico."""
+    def count_due_questions(
+        self, user_id: UUID, now: datetime, learn_ahead_cutoff: datetime | None = None
+    ) -> int:
+        """Retorna o total de perguntas vencidas para o badge dinâmico."""
         ...
 
-    def get_next_review_date(self, user_id: UUID, reference_date: date) -> date | None:
-        """Retorna a data de vencimento mais próxima estritamente superior a reference_date."""
+    def get_next_review_date(self, user_id: UUID, now: datetime) -> datetime | None:
+        """Retorna o próximo vencimento futuro mais próximo."""
         ...
 
     def initialize_progress_for_questions(
-        self, user_id: UUID, question_ids: list[UUID], initial_date: date
+        self, user_id: UUID, question_ids: list[UUID], initial_due: datetime
     ) -> None:
-        """Inicializa em lote o progresso de perguntas para um estudante (JIT seguro)."""
+        """Inicializa em lote o progresso FSRS de perguntas (ON CONFLICT DO NOTHING)."""
         ...
 
     def list_by_user(self, user_id: UUID) -> list[UserQuestionProgress]:
-        """Lista todos os registros de progresso de um estudante."""
+        """Lista todos os registros de progresso FSRS de um estudante."""
         ...
 
     def get_by_questions(
         self, user_id: UUID, question_ids: list[UUID]
     ) -> dict[UUID, UserQuestionProgress]:
-        """Retorna mapa question_id -> UserQuestionProgress para uma lista de perguntas."""
+        """Retorna mapa question_id -> UserQuestionProgress."""
         ...
 
 
 class IReviewAuditRepository(Protocol):
-    """Porta de persistência para a Trilha de Auditoria Histórica de Revisões (Sprint 04)."""
+    """Porta de persistência para Auditoria Histórica e Undo FSRS."""
 
     def save(self, log: ReviewAuditLog) -> None:
-        """Persiste um registro indelével de auditoria."""
+        """Persiste um registro de auditoria FSRS."""
         ...
 
     def list_by_user(
-        self, user_id: UUID, limit: int = 50, offset: int = 0, subject_id: UUID | None = None
+        self,
+        user_id: UUID,
+        limit: int = 50,
+        offset: int = 0,
+        item_type: str | None = None,
+        deck_id: UUID | None = None,
+        map_id: UUID | None = None,
     ) -> list[ReviewAuditLog]:
-        """Retorna logs paginados do estudante com filtro opcional por matéria."""
+        """Retorna logs ativos paginados do estudante."""
         ...
 
-    def count_by_user(self, user_id: UUID, subject_id: UUID | None = None) -> int:
-        """Retorna o total de revisões realizadas pelo estudante."""
+    def count_by_user(
+        self,
+        user_id: UUID,
+        item_type: str | None = None,
+        deck_id: UUID | None = None,
+        map_id: UUID | None = None,
+    ) -> int:
+        """Retorna o total de revisões ativas (não desfeitas)."""
         ...
 
     def get_all_by_user(self, user_id: UUID) -> list[ReviewAuditLog]:
         """Retorna todos os logs do estudante."""
         ...
 
-    def stream_by_user(self, user_id: UUID, chunk_size: int = 1000) -> Any:
-        """Retorna gerador de logs com consumo de memória O(1) para exportação massiva."""
+    def stream_by_user(self, user_id: UUID, chunk_size: int = 1000) -> Iterator[ReviewAuditLog]:
+        """Retorna gerador de logs para exportação em streaming."""
         ...
 
     def get_active_dates_count(self, user_id: UUID) -> int:
-        """Retorna a contagem de datas distintas em que o estudante realizou revisões."""
+        """Retorna a contagem de datas distintas com revisões ativas."""
+        ...
+
+    def count_today_flashcard_reviews_by_deck(
+        self, user_id: UUID, review_date: date
+    ) -> dict[UUID, tuple[int, int]]:
+        """Retorna {deck_id: (novos_estudados_hoje, revisoes_hoje)} para cotas diárias."""
+        ...
+
+    def get_last_undoable_flashcard_review(
+        self, user_id: UUID, deck_ids: list[UUID] | None = None
+    ) -> ReviewAuditLog | None:
+        """Retorna a última revisão de flashcard elegível para Undo."""
+        ...
+
+    def mark_undone(self, log_id: UUID) -> None:
+        """Marca um log de revisão como desfeito (is_undone=True)."""
         ...
 
 
 class IUnitOfWork(Protocol):
     """Porta para controle transacional ACID atômico."""
 
-    def commit(self) -> None:
-        """Persiste atomicamente as operações da transação."""
-        ...
+    def commit(self) -> None: ...
 
-    def rollback(self) -> None:
-        """Reverte todas as operações não commitadas."""
-        ...
+    def rollback(self) -> None: ...
 
 
 class IClockService(Protocol):
     """Porta para serviços temporais desacoplados para facilidade de testes."""
 
-    def today(self) -> date:
-        """Retorna a data corrente de calendário."""
-        ...
+    def today(self) -> date: ...
 
-    def now(self) -> datetime:
-        """Retorna o timestamp corrente com fuso horário."""
-        ...
+    def now(self) -> datetime: ...
 
 
 class IKnowledgeSourceRepository(Protocol):
-    """Porta de persistência para Fontes de Conhecimento (Materiais Didáticos)."""
+    """Porta de persistência para Fontes de Conhecimento vinculadas a Nós."""
 
-    def save(self, source: KnowledgeSource) -> KnowledgeSource:
-        """Persiste ou atualiza uma fonte de conhecimento."""
-        ...
+    def save(self, source: KnowledgeSource) -> KnowledgeSource: ...
 
-    def get_by_id(self, source_id: UUID) -> KnowledgeSource | None:
-        """Busca uma fonte de conhecimento pelo seu identificador primário."""
-        ...
+    def get_by_id(self, source_id: UUID) -> KnowledgeSource | None: ...
 
-    def list_by_topic(self, topic_id: UUID) -> list[KnowledgeSource]:
-        """Lista todas as fontes de conhecimento vinculadas a um tema."""
-        ...
+    def list_by_node(self, node_id: UUID) -> list[KnowledgeSource]: ...
 
-    def list_by_node(self, node_id: UUID) -> list[KnowledgeSource]:
-        """Lista todas as fontes de conhecimento vinculadas a um nó da árvore."""
-        ...
-
-    def delete(self, source_id: UUID) -> bool:
-        """Remove uma fonte de conhecimento."""
-        ...
+    def delete(self, source_id: UUID) -> bool: ...
 
 
 class IStudyMapRepository(Protocol):
     """Porta de persistência para Mapas de Estudo RPG."""
 
-    def get_by_id(self, map_id: UUID) -> StudyMap | None:
-        """Busca um mapa de estudo pelo seu UUID."""
-        ...
+    def get_by_id(self, map_id: UUID) -> StudyMap | None: ...
 
-    def list_by_owner(self, owner_id: UUID) -> list[StudyMap]:
-        """Lista todos os mapas criados pelo usuário."""
-        ...
+    def list_by_owner(self, owner_id: UUID) -> list[StudyMap]: ...
 
-    def save(self, study_map: StudyMap) -> StudyMap:
-        """Persiste ou atualiza um mapa de estudo."""
-        ...
+    def save(self, study_map: StudyMap) -> StudyMap: ...
 
-    def delete(self, map_id: UUID) -> None:
-        """Remove um mapa de estudo e seus nós em cascata."""
-        ...
+    def delete(self, map_id: UUID) -> None: ...
 
 
 class IStudyNodeRepository(Protocol):
     """Porta de persistência para Nós da Árvore de Estudos."""
 
-    def get_by_id(self, node_id: UUID) -> StudyNode | None:
-        """Busca um nó pelo seu UUID primário."""
-        ...
+    def get_by_id(self, node_id: UUID) -> StudyNode | None: ...
 
-    def list_by_map(self, map_id: UUID) -> list[StudyNode]:
-        """Lista todos os nós pertencentes a um mapa."""
-        ...
+    def list_by_map(self, map_id: UUID) -> list[StudyNode]: ...
 
-    def save(self, node: StudyNode) -> StudyNode:
-        """Persiste ou atualiza um nó da árvore."""
-        ...
+    def save(self, node: StudyNode) -> StudyNode: ...
 
-    def update_positions_batch(self, positions: list[tuple[UUID, float, float]]) -> None:
-        """Atualiza em lote as coordenadas (pos_x, pos_y) dos nós."""
-        ...
+    def update_positions_batch(self, positions: list[tuple[UUID, float, float]]) -> None: ...
 
-    def delete(self, node_id: UUID) -> None:
-        """Remove um nó e suas arestas associadas."""
-        ...
+    def delete(self, node_id: UUID) -> None: ...
 
 
 class IStudyEdgeRepository(Protocol):
     """Porta de persistência para Arestas de Pré-requisito (Grafo Dirigido)."""
 
-    def list_by_map(self, map_id: UUID) -> list[StudyEdge]:
-        """Lista todas as dependências orientadas de um mapa."""
-        ...
+    def list_by_map(self, map_id: UUID) -> list[StudyEdge]: ...
 
-    def get_by_id(self, edge_id: UUID) -> StudyEdge | None:
-        """Busca uma aresta pelo seu UUID."""
-        ...
+    def get_by_id(self, edge_id: UUID) -> StudyEdge | None: ...
 
-    def save(self, edge: StudyEdge) -> StudyEdge:
-        """Persiste uma nova dependência entre nós."""
-        ...
+    def save(self, edge: StudyEdge) -> StudyEdge: ...
 
-    def update(self, edge: StudyEdge) -> StudyEdge:
-        """Atualiza uma dependência existente."""
-        ...
+    def update(self, edge: StudyEdge) -> StudyEdge: ...
 
-    def update_edge(self, edge: StudyEdge) -> StudyEdge:
-        """Alias para atualização de uma dependência existente."""
-        ...
+    def update_edge(self, edge: StudyEdge) -> StudyEdge: ...
 
-    def delete(self, edge_id: UUID) -> None:
-        """Remove uma dependência orientada."""
-        ...
-
-
-class INodeContentRepository(Protocol):
-    """Porta de persistência para relações N:N entre nós e materiais, perguntas e flashcards."""
-
-    def attach_knowledge_source(self, node_id: UUID, source_id: UUID) -> None:
-        """Vincula um material ao nó."""
-        ...
-
-    def detach_knowledge_source(self, node_id: UUID, source_id: UUID) -> None:
-        """Desvincula um material do nó."""
-        ...
-
-    def attach_question(self, node_id: UUID, question_id: UUID) -> None:
-        """Vincula uma pergunta aberta ao nó."""
-        ...
-
-    def detach_question(self, node_id: UUID, question_id: UUID) -> None:
-        """Desvincula uma pergunta aberta do nó."""
-        ...
-
-    def attach_flashcard(self, node_id: UUID, flashcard_id: UUID) -> None:
-        """Vincula um flashcard ao nó."""
-        ...
-
-    def detach_flashcard(self, node_id: UUID, flashcard_id: UUID) -> None:
-        """Desvincula um flashcard do nó."""
-        ...
-
-    def get_attached_ids(self, node_id: UUID) -> tuple[list[UUID], list[UUID], list[UUID]]:
-        """Retorna tupla com (material_ids, question_ids, flashcard_ids) associados ao nó."""
-        ...
+    def delete(self, edge_id: UUID) -> None: ...

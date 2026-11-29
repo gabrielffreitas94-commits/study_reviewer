@@ -1,63 +1,54 @@
-"""Controladores Web Jinja2 para a Árvore de Estudos RPG e Canvas Interativo (Camada 3)."""
+"""Controladores Web SSR das Árvores RPG (Canvas e Grimório do Nó)."""
 
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from src.adapters.persistence.repositories import (
-    SqlAlchemyFlashcardRepository,
     SqlAlchemyKnowledgeSourceRepository,
-    SqlAlchemyNodeContentRepository,
     SqlAlchemyQuestionProgressRepository,
     SqlAlchemyQuestionRepository,
     SqlAlchemyStudyEdgeRepository,
     SqlAlchemyStudyMapRepository,
     SqlAlchemyStudyNodeRepository,
 )
-from src.adapters.web.rpg_icons import get_rpg_icon_svg
+from src.adapters.web.templating import get_nav_badges, templates
 from src.application.use_cases.study_tree_use_cases import GetNodeStudyHubUseCase
 from src.domain.entities import User
 from src.domain.services import StudyTreeProgressionService
+from src.infrastructure.clock import system_clock
 from src.infrastructure.database import get_db
 from src.infrastructure.security.dependencies import get_current_user
-
-templates_dir = Path(__file__).resolve().parent / "templates"
-templates = Jinja2Templates(directory=str(templates_dir))
-templates.env.globals["get_rpg_icon_svg"] = get_rpg_icon_svg
 
 web_study_tree_router = APIRouter()
 
 
 @web_study_tree_router.get("/study-maps", response_class=HTMLResponse)
-def list_study_maps_page(
+def study_maps_list_page(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Página de seleção de Árvores de Estudos RPG / Campanhas de Conhecimento."""
+    """Lista todas as Árvores de Estudos raiz do estudante."""
     map_repo = SqlAlchemyStudyMapRepository(db)
     node_repo = SqlAlchemyStudyNodeRepository(db)
+    maps = map_repo.list_by_owner(current_user.id)
 
-    user_maps = map_repo.list_by_owner(current_user.id)
-    root_maps_data: list[dict[str, object]] = []
-
-    for m in user_maps:
-        if m.parent_node_id is None:  # Apenas mapas raiz na visão de campanhas
-            nodes = node_repo.list_by_map(m.id)
-            root_maps_data.append(
-                {
-                    "id": str(m.id),
-                    "title": m.title,
-                    "description": m.description or "Sem descrição cadastrada.",
-                    "is_public": m.is_public,
-                    "nodes_count": len(nodes),
-                    "created_at": m.created_at.strftime("%d/%m/%Y"),
-                }
-            )
+    root_maps_data = [
+        {
+            "id": str(m.id),
+            "title": m.title,
+            "description": m.description or "",
+            "is_public": m.is_public,
+            "nodes_count": len(node_repo.list_by_map(m.id)),
+            "created_at": m.created_at.strftime("%d/%m/%Y"),
+        }
+        for m in maps
+        if m.parent_node_id is None
+    ]
+    badges = get_nav_badges(db, current_user.id)
 
     return templates.TemplateResponse(
         request=request,
@@ -66,6 +57,8 @@ def list_study_maps_page(
             "current_user": current_user,
             "user": current_user,
             "maps": root_maps_data,
+            "active_tab": "codice",
+            **badges,
         },
     )
 
@@ -77,31 +70,28 @@ def study_tree_canvas_page(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Página do Canvas Interativo RPG com editor visual e modo de estudo."""
+    """Renderiza o Canvas Interativo Dark RPG da Árvore de Habilidades."""
     map_repo = SqlAlchemyStudyMapRepository(db)
     node_repo = SqlAlchemyStudyNodeRepository(db)
-
     study_map = map_repo.get_by_id(map_id)
     if study_map is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Mapa de estudos não encontrado.",
+            status_code=status.HTTP_404_NOT_FOUND, detail="Árvore de estudo não encontrada."
         )
-
-    if study_map.owner_id != current_user.id and not study_map.is_public:
+    if not study_map.is_public and study_map.owner_id != current_user.id:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Acesso não autorizado ao mapa.",
+            status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para visualizar."
         )
 
     parent_map_id: str | None = None
     parent_node_title: str | None = None
     if study_map.parent_node_id:
-        parent_node = node_repo.get_by_id(study_map.parent_node_id)
-        if parent_node:
-            parent_map_id = str(parent_node.map_id)
-            parent_node_title = parent_node.title
+        p_node = node_repo.get_by_id(study_map.parent_node_id)
+        if p_node:
+            parent_map_id = str(p_node.map_id)
+            parent_node_title = p_node.title
 
+    badges = get_nav_badges(db, current_user.id)
     return templates.TemplateResponse(
         request=request,
         name="study_tree/canvas.html",
@@ -118,108 +108,92 @@ def study_tree_canvas_page(
                 "parent_node_title": parent_node_title,
                 "is_owner": study_map.owner_id == current_user.id,
             },
+            "active_tab": "codice",
+            **badges,
         },
     )
 
 
 @web_study_tree_router.get("/study-maps/{map_id}/nodes/{node_id}", response_class=HTMLResponse)
-def study_node_grimoire_page(
+def node_study_grimoire_page(
     request: Request,
     map_id: UUID,
     node_id: UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Página Dedicada do Nó — O Grimório Aberto (Tomo de Sabedoria & Provações SRS)."""
+    """Renderiza o Grimório dedicado do Nó (Tomo, Materiais e Desafios FSRS)."""
     map_repo = SqlAlchemyStudyMapRepository(db)
     node_repo = SqlAlchemyStudyNodeRepository(db)
     edge_repo = SqlAlchemyStudyEdgeRepository(db)
-    content_repo = SqlAlchemyNodeContentRepository(db)
-    progress_repo = SqlAlchemyQuestionProgressRepository(db)
-    question_repo = SqlAlchemyQuestionRepository(db)
-    knowledge_repo = SqlAlchemyKnowledgeSourceRepository(db)
-    flashcard_repo = SqlAlchemyFlashcardRepository(db)
+    q_repo = SqlAlchemyQuestionRepository(db)
+    prog_repo = SqlAlchemyQuestionProgressRepository(db)
+    k_repo = SqlAlchemyKnowledgeSourceRepository(db)
 
     study_map = map_repo.get_by_id(map_id)
     if study_map is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Mapa de estudos não encontrado.",
+            status_code=status.HTTP_404_NOT_FOUND, detail="Árvore de estudo não encontrada."
         )
-
-    if study_map.owner_id != current_user.id and not study_map.is_public:
+    if not study_map.is_public and study_map.owner_id != current_user.id:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Acesso não autorizado ao mapa.",
+            status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para visualizar."
         )
 
     node = node_repo.get_by_id(node_id)
     if node is None or node.map_id != map_id:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Nó de estudo não encontrado no mapa informado.",
+            status_code=status.HTTP_404_NOT_FOUND, detail="Nó de estudo não encontrado."
         )
 
-    hub_uc = GetNodeStudyHubUseCase(
+    hub = GetNodeStudyHubUseCase(
         map_repo=map_repo,
         node_repo=node_repo,
-        content_repo=content_repo,
-        progress_repo=progress_repo,
-        question_repo=question_repo,
-        knowledge_repo=knowledge_repo,
-        flashcard_repo=flashcard_repo,
-    )
-    hub = hub_uc.execute(map_id=map_id, user_id=current_user.id, node_id=node_id)
-
-    # Pré-requisitos e status de destrancamento
-    map_edges = edge_repo.list_by_map(map_id)
-    incoming_edges = [e for e in map_edges if e.target_node_id == node_id]
-    prereq_nodes = [node_repo.get_by_id(e.source_node_id) for e in incoming_edges]
-    prereq_titles = [pn.title for pn in prereq_nodes if pn is not None]
+        progress_repo=prog_repo,
+        question_repo=q_repo,
+        knowledge_repo=k_repo,
+        clock_service=system_clock,
+    ).execute(map_id=map_id, user_id=current_user.id, node_id=node_id)
 
     all_map_nodes = node_repo.list_by_map(map_id)
+    all_edges = edge_repo.list_by_map(map_id)
+    incoming_edges = [e for e in all_edges if e.target_node_id == node_id]
+    prereq_titles: list[str] = []
     node_levels: dict[UUID, int] = {}
     for n in all_map_nodes:
-        _, n_q_ids, _ = content_repo.get_attached_ids(n.id)
-        if hasattr(question_repo, "list_by_node"):
-            direct_qs = question_repo.list_by_node(n.id)
-            n_q_ids = list(set(n_q_ids) | {q.id for q in direct_qs})
-        if n_q_ids:
-            n_prog = progress_repo.get_by_questions(current_user.id, n_q_ids)
-            lvl = StudyTreeProgressionService.calculate_node_level(
-                [n_prog[qid].current_level if qid in n_prog else 0 for qid in n_q_ids]
-            )
-        else:
-            lvl = 0
-        node_levels[n.id] = lvl
+        qs = q_repo.list_by_node(n.id)
+        q_ids = [q.id for q in qs]
+        p_map = prog_repo.get_by_questions(current_user.id, q_ids)
+        lvls = [p_map[qid].current_level if qid in p_map else 0 for qid in q_ids]
+        node_levels[n.id] = StudyTreeProgressionService.calculate_node_level(lvls)
+        if any(e.source_node_id == n.id for e in incoming_edges):
+            prereq_titles.append(n.title)
 
     is_unlocked = StudyTreeProgressionService.evaluate_unlock_status(incoming_edges, node_levels)
-
-    incoming_requirements = []
+    incoming_requirements: list[dict[str, object]] = []
     for edge in incoming_edges:
         parent_node = next((n for n in all_map_nodes if n.id == edge.source_node_id), None)
         parent_lvl = node_levels.get(edge.source_node_id, 0)
-        req_lvl = getattr(edge, "required_level", 1) or 1
         parent_title = parent_node.title if parent_node else "Nó Ancestral"
         incoming_requirements.append(
             {
                 "title": parent_title,
-                "required_level": req_lvl,
+                "required_level": edge.required_level,
                 "current_level": parent_lvl,
-                "satisfied": parent_lvl >= req_lvl,
+                "satisfied": parent_lvl >= edge.required_level,
             }
         )
 
     mastered_count = 0
     for q_item in hub.all_questions:
-        if isinstance(q_item, dict):
-            lvl_val = q_item.get("current_level", 0)
-            if isinstance(lvl_val, int) and lvl_val >= 1:
-                mastered_count += 1
+        lvl_val = q_item.get("current_level")
+        if isinstance(lvl_val, int) and lvl_val >= 1:
+            mastered_count += 1
     total_questions = len(hub.all_questions)
     progress_percent = (
         round((mastered_count / total_questions) * 100, 1) if total_questions > 0 else 0.0
     )
+    badges = get_nav_badges(db, current_user.id)
 
     return templates.TemplateResponse(
         request=request,
@@ -253,6 +227,7 @@ def study_node_grimoire_page(
             "materials": hub.materials,
             "questions": hub.all_questions,
             "due_questions": hub.due_questions,
-            "flashcards": hub.flashcards,
+            "active_tab": "codice",
+            **badges,
         },
     )

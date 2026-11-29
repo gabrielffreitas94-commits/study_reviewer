@@ -1,7 +1,4 @@
-"""Controladores de API REST para Estatísticas, Auditoria e Exportação LGPD (Sprint 04).
-
-Camada 3 - Adaptadores.
-"""
+"""Controladores REST para Crônicas FSRS Unificadas, Auditoria e Exportação LGPD."""
 
 from typing import Annotated
 from uuid import UUID
@@ -11,9 +8,13 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from src.adapters.persistence.repositories import (
+    SqlAlchemyDeckRepository,
+    SqlAlchemyFlashcardRepository,
     SqlAlchemyQuestionProgressRepository,
     SqlAlchemyQuestionRepository,
     SqlAlchemyReviewAuditRepository,
+    SqlAlchemyStudyMapRepository,
+    SqlAlchemyStudyNodeRepository,
     SqlAlchemyUserRepository,
 )
 from src.application.dto.performance_dto import PaginatedAuditLogsDTO, UserStatisticsDTO
@@ -23,80 +24,78 @@ from src.application.use_cases.performance_use_cases import (
     ListUserReviewAuditLogsUseCase,
 )
 from src.domain.entities import User
-from src.domain.exceptions import DomainValidationError, EntityNotFoundError
+from src.domain.exceptions import DomainValidationError
 from src.infrastructure.clock import system_clock
 from src.infrastructure.database import get_db
 from src.infrastructure.security.dependencies import get_current_user
 
-api_performance_router = APIRouter(prefix="/api/v1/performance", tags=["Performance & Audit"])
+api_performance_router = APIRouter(prefix="/api/v1/performance", tags=["Performance & FSRS Audit"])
 
 
 @api_performance_router.get("/statistics", response_model=UserStatisticsDTO)
-def get_user_statistics_api(
-    db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
+def get_performance_statistics_api(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> UserStatisticsDTO:
-    """Retorna KPIs consolidados, distribuição da pirâmide SRS e linha do tempo de retenção."""
-    audit_repo = SqlAlchemyReviewAuditRepository(db)
-    prog_repo = SqlAlchemyQuestionProgressRepository(db)
-
-    use_case = GetUserStudyStatisticsUseCase(audit_repo=audit_repo, progress_repo=prog_repo)
-    return use_case.execute(user_id=current_user.id)
+    """Retorna métricas FSRS unificadas (Flashcards + Perguntas Abertas)."""
+    use_case = GetUserStudyStatisticsUseCase(
+        audit_repo=SqlAlchemyReviewAuditRepository(db),
+        progress_repo=SqlAlchemyQuestionProgressRepository(db),
+        flashcard_repo=SqlAlchemyFlashcardRepository(db),
+        clock_service=system_clock,
+    )
+    return use_case.execute(current_user.id)
 
 
 @api_performance_router.get("/audit-logs", response_model=PaginatedAuditLogsDTO)
-def list_user_audit_logs_api(
-    db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
-    page: Annotated[int, Query(ge=1, description="Número da página (1-indexado)")] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100, description="Registros por página")] = 10,
-    subject_id: Annotated[UUID | None, Query(description="Filtro opcional por matéria")] = None,
+def get_audit_logs_api(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    item_type: str | None = Query(None, pattern="^(FLASHCARD|QUESTION)$"),
+    deck_id: Annotated[UUID | None, Query()] = None,
+    map_id: Annotated[UUID | None, Query()] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> PaginatedAuditLogsDTO:
-    """Lista o histórico indelével de revisões do estudante com paginação e filtro anti-IDOR."""
-    audit_repo = SqlAlchemyReviewAuditRepository(db)
-    use_case = ListUserReviewAuditLogsUseCase(audit_repo=audit_repo)
-
-    try:
-        return use_case.execute(
-            user_id=current_user.id,
-            page=page,
-            page_size=page_size,
-            subject_id=subject_id,
-        )
-    except DomainValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    """Retorna histórico paginado de revisões FSRS."""
+    use_case = ListUserReviewAuditLogsUseCase(audit_repo=SqlAlchemyReviewAuditRepository(db))
+    return use_case.execute(
+        user_id=current_user.id,
+        page=page,
+        page_size=page_size,
+        item_type=item_type,
+        deck_id=deck_id,
+        map_id=map_id,
+    )
 
 
 @api_performance_router.get("/export")
 def export_user_data_api(
-    db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
-    format_type: Annotated[str, Query(alias="format", description="Formato (csv ou json)")] = "csv",
+    format: str = Query("json", pattern="^(csv|json)$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    """Exporta todos os dados do titular em streaming O(1) conforme LGPD Art. 18."""
-    user_repo = SqlAlchemyUserRepository(db)
-    audit_repo = SqlAlchemyReviewAuditRepository(db)
-    q_repo = SqlAlchemyQuestionRepository(db)
-
+    """Exporta em streaming baralhos, flashcards, questões e histórico FSRS (LGPD)."""
     use_case = ExportUserDataUseCase(
-        user_repo=user_repo,
-        audit_repo=audit_repo,
-        question_repo=q_repo,
-        clock=system_clock,
+        audit_repo=SqlAlchemyReviewAuditRepository(db),
+        deck_repo=SqlAlchemyDeckRepository(db),
+        flashcard_repo=SqlAlchemyFlashcardRepository(db),
+        question_repo=SqlAlchemyQuestionRepository(db),
+        progress_repo=SqlAlchemyQuestionProgressRepository(db),
+        map_repo=SqlAlchemyStudyMapRepository(db),
+        node_repo=SqlAlchemyStudyNodeRepository(db),
+        user_repo=SqlAlchemyUserRepository(db),
     )
-
     try:
-        stream, filename, media_type = use_case.execute(
-            user_id=current_user.id,
-            format_type=format_type,
-        )
-        return StreamingResponse(
-            stream,
-            media_type=media_type,
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-    except (DomainValidationError, EntityNotFoundError) as exc:
+        export_dto = use_case.execute(user_id=current_user.id, export_format=format)
+    except DomainValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return StreamingResponse(
+        export_dto.content,
+        media_type=export_dto.media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{export_dto.filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

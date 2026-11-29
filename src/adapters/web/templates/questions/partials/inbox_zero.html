@@ -1,48 +1,31 @@
-<!-- Estado de Inbox Zero: Todas as perguntas do dia foram concluídas -->
-<div id="inbox-zero-card" class="rpg-panel border border-[#785a28]/60 bg-[#14100d] text-[#f5ebd6] p-8 sm:p-12 text-center max-w-lg mx-auto shadow-2xl">
-    <div class="w-16 h-16 bg-[#1c1612] border border-[#785a28] text-[#f0c869] rounded-full flex items-center justify-center mx-auto mb-5 text-2xl font-bold font-cinzel shadow-inner" aria-hidden="true">
-        🏆
-    </div>
-    <h2 class="text-xl sm:text-2xl font-bold font-cinzel text-[#f0c869] tracking-wider mb-2">
-        Tudo em dia por hoje!
-    </h2>
-    <p class="text-sm text-[#a39276] mb-6 font-tome text-base">
-        Parabéns, desbravador! Você venceu todas as provações conceituais pendentes para hoje no ciclo de repetição espaçada.
-    </p>
-
-    {% if next_review_date %}
-    <div class="inline-flex items-center space-x-2 py-2 px-4 rounded-xl bg-[#1c1612] border border-[#785a28] text-xs sm:text-sm text-[#f5ebd6] font-cinzel mb-8 font-medium shadow-inner">
-        <span aria-hidden="true">📅</span>
-        <span>Próxima revisão agendada: <strong class="text-[#f0c869]">{{ next_review_date.strftime('%d/%m/%Y') }}</strong></span>
-    </div>
-    {% else %}
-    <div class="inline-flex items-center space-x-2 py-2 px-4 rounded-xl bg-[#1c1612] border border-[#785a28]/50 text-xs text-[#a39276] font-cinzel mb-8 shadow-inner">
-        <span>Não há provações futuras pendentes no momento.</span>
-    </div>
+<div class="rpg-panel text-center py-14 px-6 space-y-5">
+    <div class="text-4xl" aria-hidden="true">🏆</div>
+    <h2 class="text-2xl font-extrabold text-[#f0c869] font-cinzel">Todas as Provações Concluídas!</h2>
+    {% if last_feedback %}
+    <p class="text-xs font-cinzel text-[#c89b3c]">✨ {{ last_feedback }}</p>
     {% endif %}
-
-    <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
-        <a href="/study-maps" class="rpg-btn-gold w-full sm:w-auto px-5 py-2.5 text-xs sm:text-sm flex items-center justify-center">
-            <span>Códice de Habilidades</span>
-            <span class="ml-1.5" aria-hidden="true">⚔️</span>
+    <p class="text-sm sm:text-base text-[#a39276] font-tome max-w-md mx-auto">
+        Parabéns, desbravador! Você venceu todas as provações abertas programadas pelo motor FSRS-4.5 para agora.
+        {% if next_review_at %}
+        <br>Próxima revisão prevista para <strong class="text-[#f5ebd6]">{{ next_review_at.strftime('%d/%m/%Y %H:%M UTC') }}</strong>.
+        {% endif %}
+    </p>
+    <div class="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+        <a href="/flashcards" class="rpg-btn-gold w-full sm:w-auto px-5 py-2.5 text-xs sm:text-sm flex items-center justify-center">
+            🃏 Revisar Flashcards
+        </a>
+        <a href="/study-maps" class="rpg-btn-bronze w-full sm:w-auto px-5 py-2.5 text-xs sm:text-sm flex items-center justify-center">
+            ⚔️ Explorar Códice
         </a>
         <a href="/performance" class="w-full sm:w-auto inline-flex items-center justify-center px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold font-cinzel text-[#f5ebd6] bg-[#1c1612] border border-[#785a28] hover:border-[#c89b3c] transition-colors shadow">
-            <span>Crônicas & Atributos</span>
-            <span class="ml-1.5" aria-hidden="true">📜</span>
+            🏆 Crônicas FSRS
         </a>
     </div>
 </div>
 
-<!-- Out-of-band updates para zerar o badge na navbar -->
-<span id="review-badge" hx-swap-oob="outerHTML" class="ml-1.5 hidden inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full">
-    0
+<span id="review-badge" hx-swap-oob="outerHTML" class="ml-1 hidden inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full">
+    {{ due_questions_count or 0 }}
 </span>
-<span id="review-badge-mobile" hx-swap-oob="outerHTML" class="absolute -top-1 -right-2 hidden inline-flex items-center justify-center px-1.5 py-0.2 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4">
-    0
+<span id="review-badge-mobile" hx-swap-oob="outerHTML" class="absolute -top-1 -right-2 hidden inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4">
+    {{ due_questions_count or 0 }}
 </span>
-
-<script>
-    if (document.getElementById('srs-announcer')) {
-        document.getElementById('srs-announcer').textContent = "Todas as perguntas pendentes foram concluídas. Inbox Zero!";
-    }
-</script>

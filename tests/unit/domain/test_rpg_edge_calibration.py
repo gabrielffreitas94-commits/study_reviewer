@@ -5,6 +5,7 @@ import pytest
 from src.adapters.persistence.mappers import StudyEdgeMapper
 from src.adapters.persistence.models import StudyEdgeModel
 from src.domain.entities import StudyEdge
+from src.domain.exceptions import DomainValidationError
 from src.domain.services import StudyTreeProgressionService
 
 
@@ -29,7 +30,9 @@ class TestStudyEdgeCalibration:
         assert edge.required_level == 3
 
     def test_study_edge_invalid_required_level_raises_error(self) -> None:
-        with pytest.raises(ValueError, match="required_level deve ser maior ou igual a 1"):
+        with pytest.raises(
+            DomainValidationError, match="required_level deve ser maior ou igual a 1"
+        ):
             StudyEdge(
                 map_id=uuid4(),
                 source_node_id=uuid4(),
@@ -37,7 +40,9 @@ class TestStudyEdgeCalibration:
                 required_level=0,
             )
 
-        with pytest.raises(ValueError, match="required_level deve ser maior ou igual a 1"):
+        with pytest.raises(
+            DomainValidationError, match="required_level deve ser maior ou igual a 1"
+        ):
             StudyEdge(
                 map_id=uuid4(),
                 source_node_id=uuid4(),

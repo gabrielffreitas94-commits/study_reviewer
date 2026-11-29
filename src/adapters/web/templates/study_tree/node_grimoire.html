@@ -332,33 +332,38 @@
                                         Como foi seu desempenho?
                                     </span>
                                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                        {% set init_previews = questions[0].preview_intervals if questions and questions[0].preview_intervals else {} %}
                                         <button
                                             type="button"
-                                            onclick="submitNodeReview(null, 'again', 0)"
-                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-rose-800 bg-rose-950/60 text-rose-300 hover:bg-rose-900 transition-colors shadow"
+                                            onclick="submitNodeReview(null, 'again', 1)"
+                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-rose-800 bg-rose-950/60 text-rose-300 hover:bg-rose-900 transition-colors shadow flex flex-col items-center"
                                         >
-                                            ❌ Esqueci (Nv. 0)
+                                            <span>1 · Errei</span>
+                                            <span id="fsrs-preview-1" class="text-[10px] font-mono text-rose-200/80 mt-0.5">{{ init_previews.get('1', '1m') }}</span>
                                         </button>
                                         <button
                                             type="button"
-                                            onclick="submitNodeReview(null, 'hard', 25)"
-                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-amber-800 bg-amber-950/60 text-amber-300 hover:bg-amber-900 transition-colors shadow"
+                                            onclick="submitNodeReview(null, 'hard', 2)"
+                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-amber-800 bg-amber-950/60 text-amber-300 hover:bg-amber-900 transition-colors shadow flex flex-col items-center"
                                         >
-                                            ⚠️ Difícil (25%)
+                                            <span>2 · Difícil</span>
+                                            <span id="fsrs-preview-2" class="text-[10px] font-mono text-amber-200/80 mt-0.5">{{ init_previews.get('2', '6m') }}</span>
                                         </button>
                                         <button
                                             type="button"
-                                            onclick="submitNodeReview(null, 'good', 85)"
-                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-[#785a28] bg-[#1c1612] text-[#f0c869] hover:bg-[#251c14] transition-colors shadow"
+                                            onclick="submitNodeReview(null, 'good', 3)"
+                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-[#785a28] bg-[#1c1612] text-[#f0c869] hover:bg-[#251c14] transition-colors shadow flex flex-col items-center"
                                         >
-                                            ✅ Bom (+1 Nv.)
+                                            <span>3 · Bom</span>
+                                            <span id="fsrs-preview-3" class="text-[10px] font-mono text-[#f5ebd6]/80 mt-0.5">{{ init_previews.get('3', '10m') }}</span>
                                         </button>
                                         <button
                                             type="button"
-                                            onclick="submitNodeReview(null, 'easy', 100)"
-                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-emerald-800 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900 transition-colors shadow"
+                                            onclick="submitNodeReview(null, 'easy', 4)"
+                                            class="py-2 px-2 text-xs font-cinzel font-bold rounded-lg border border-emerald-800 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900 transition-colors shadow flex flex-col items-center"
                                         >
-                                            ⚡ Fácil (+1 Nv.)
+                                            <span>4 · Fácil</span>
+                                            <span id="fsrs-preview-4" class="text-[10px] font-mono text-emerald-200/80 mt-0.5">{{ init_previews.get('4', '4d') }}</span>
                                         </button>
                                     </div>
                                 </div>
@@ -1452,6 +1457,14 @@ function updateStudyArena() {
     if (ansBox) ansBox.classList.add('hidden');
     if (revBtn) revBtn.classList.remove('hidden');
     if (scratchpad) scratchpad.value = '';
+
+    const previews = q.preview_intervals || {};
+    [1, 2, 3, 4].forEach(function (r) {
+        const span = document.getElementById('fsrs-preview-' + r);
+        if (span && previews[String(r)]) {
+            span.textContent = previews[String(r)];
+        }
+    });
 }
 
 function navigateQuestion(delta) {
@@ -1467,7 +1480,7 @@ function revealActiveRunes() {
     if (revBtn) revBtn.classList.add('hidden');
 }
 
-async function submitNodeReview(questionId, difficulty, score) {
+async function submitNodeReview(questionId, difficulty, rating) {
     const qid = questionId || (QUESTIONS[activeIndex] ? QUESTIONS[activeIndex].id : null);
     if (!qid) return;
 
@@ -1478,7 +1491,7 @@ async function submitNodeReview(questionId, difficulty, score) {
     const evaluation_mode = scratchpadVal ? 'WRITTEN_SELF_REVIEW' : 'MANUAL';
 
     const payload = {
-        score,
+        rating,
         difficulty: difficulty || null,
         student_answer,
         evaluation_mode

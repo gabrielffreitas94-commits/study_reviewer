@@ -24,10 +24,6 @@ class EntityNotFoundError(DomainException):
     """Entidade não encontrada para o identificador fornecido."""
 
 
-class EmptyPoolError(DomainException):
-    """Tentativa de iniciar estudo em uma matéria ou tema sem nenhum flashcard."""
-
-
 class DuplicateEntityError(DomainException):
     """Tentativa de cadastrar uma entidade com nome ou identificador duplicado no mesmo escopo."""
 
@@ -44,24 +40,20 @@ class InvalidSessionTokenError(DomainException):
     """Token de sessão com formato inválido, assinatura violada ou decifração corrompida."""
 
 
-class StudySessionError(DomainException):
-    """Exceção base para o subsistema de sessões de estudo."""
+class MediaValidationError(DomainValidationError):
+    """Arquivo de mídia (imagem, áudio ou pacote .apkg) inválido ou excedendo limites."""
 
 
-class SessionExpiredError(StudySessionError):
-    """Sessão efêmera expirou no cache após 24h de inatividade."""
+class DeckNotFoundError(EntityNotFoundError):
+    """Baralho de flashcards não encontrado para o identificador fornecido."""
 
 
-class SessionQueueEmptyError(StudySessionError):
-    """Fila de cards da matéria/tópico esgotada ou sem registros."""
+class FlashcardNotFoundError(EntityNotFoundError):
+    """Flashcard não encontrado para o identificador fornecido."""
 
 
-class SessionDesynchronizedError(StudySessionError):
-    """Inconsistência detectada entre cursor local e estado remoto."""
-
-
-class InvalidScoreError(DomainValidationError):
-    """Nota informada fora do intervalo fechado [0, 100]."""
+class NoReviewToUndoError(DomainException):
+    """Nenhuma revisão elegível encontrada para desfazer na sessão atual."""
 
 
 class QuestionNotFoundError(EntityNotFoundError):

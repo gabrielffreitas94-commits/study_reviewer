@@ -1,0 +1,200 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Study Reviewer — Infraestrutura Serverless na AWS
+  (AWS Lambda + Function URL + Amazon S3 MediaBucket + CloudWatch)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: staging
+    Description: 'Nome do ambiente de implantacao (staging ou production)'
+
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: 'URL de conexao do PostgreSQL Serverless (Neon)'
+
+  RedisUrl:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: 'URL de conexao do Redis Serverless (Opcional)'
+
+  SecretKey:
+    Type: String
+    NoEcho: true
+    Description: 'Chave de 32 bytes para criptografia AES-256-GCM das sessoes'
+
+  GoogleClientId:
+    Type: String
+    Default: ""
+    Description: 'Google OAuth Client ID para autenticacao'
+
+  GoogleClientSecret:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: 'Google OAuth Client Secret'
+
+  GoogleRedirectUri:
+    Type: String
+    Default: ""
+    Description: 'URI de redirecionamento do Google OAuth (opcional; inferida se omitida)'
+
+  LambdaRoleArn:
+    Type: String
+    Default: ""
+    Description: 'ARN da Role IAM de execucao do Lambda (se omitido, sera criada pelo template)'
+
+  FunctionUrlAuthType:
+    Type: String
+    Default: NONE
+    AllowedValues:
+      - NONE
+      - AWS_IAM
+    Description: 'Modo de autenticacao da Function URL (NONE ou AWS_IAM)'
+
+Conditions:
+  CreateLambdaRole: !Equals [!Ref LambdaRoleArn, ""]
+  IsPublicUrlAuth: !Equals [!Ref FunctionUrlAuthType, "NONE"]
+
+Resources:
+  # 1. Bucket S3 Privado para Midias de Flashcards (Imagens, Audios e Pacotes .apkg)
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'study-reviewer-media-${AWS::AccountId}-${EnvironmentName}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - GET
+              - PUT
+              - HEAD
+            AllowedOrigins:
+              - '*'
+            MaxAge: 3600
+      Tags:
+        - Key: Project
+          Value: StudyReviewer
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # 2. IAM Role para Execucao da Funcao Lambda com Permissoes Minimas
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateLambdaRole
+    Properties:
+      RoleName: !Sub 'study-reviewer-lambda-role-${EnvironmentName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub 'S3MediaAccess-${EnvironmentName}'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt MediaBucket.Arn
+                  - !Sub '${MediaBucket.Arn}/*'
+
+  # 3. Funcao AWS Lambda Executando o Study Reviewer
+  StudyReviewerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'study-reviewer-${EnvironmentName}'
+      Description: 'Backend Study Reviewer FastAPI (Serverless)'
+      PackageType: Image
+      Code:
+        ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/study-reviewer:${EnvironmentName}'
+      Role: !If [CreateLambdaRole, !GetAtt LambdaExecutionRole.Arn, !Ref LambdaRoleArn]
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref EnvironmentName
+          DEBUG: "False"
+          APP_NAME: "Study Reviewer"
+          DATABASE_URL: !Ref DatabaseUrl
+          REDIS_URL: !Ref RedisUrl
+          SECRET_KEY: !Ref SecretKey
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+          GOOGLE_REDIRECT_URI: !Ref GoogleRedirectUri
+          MEDIA_STORAGE_BACKEND: "s3"
+          MEDIA_S3_BUCKET: !Ref MediaBucket
+          AWS_REGION_APP: !Ref AWS::Region
+      Tags:
+        - Key: Project
+          Value: StudyReviewer
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # 4. Lambda Function URL (Endpoint HTTPS Publico)
+  StudyReviewerFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt StudyReviewerFunction.Arn
+      AuthType: !Ref FunctionUrlAuthType
+      Cors:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - HEAD
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Requested-With
+        AllowCredentials: false
+
+  # 5. Permissao Publica para Invocacao da Function URL
+  StudyReviewerFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Condition: IsPublicUrlAuth
+    DependsOn: StudyReviewerFunctionUrl
+    Properties:
+      FunctionName: !Ref StudyReviewerFunction
+      FunctionUrlAuthType: NONE
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+
+  # 6. Permissao Publica Global para Invocacao da Funcao Lambda
+  StudyReviewerFunctionPublicInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: IsPublicUrlAuth
+    Properties:
+      FunctionName: !Ref StudyReviewerFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+
+Outputs:
+  ProductionUrl:
+    Description: 'URL Publica HTTPS do Study Reviewer'
+    Value: !GetAtt StudyReviewerFunctionUrl.FunctionUrl
+
+  MediaBucketName:
+    Description: 'Nome do bucket S3 provisionado para midias de flashcards'
+    Value: !Ref MediaBucket

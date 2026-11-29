@@ -1,151 +1,82 @@
+"""Casos de uso de Autenticação via Google OAuth2 / OIDC e Gestão de Conta (LGPD)."""
+
 import logging
-import secrets
 from uuid import UUID
 
 from src.application.dto.auth_dto import (
     AuthResultDTO,
-    LocalLoginInputDTO,
-    LocalRegisterInputDTO,
+    GoogleAuthInputDTO,
+    GoogleUserInfoDTO,
     UserDTO,
 )
-from src.application.dto.subject_dto import SubjectDTO
-from src.application.ports.auth import IPasswordHasher, ISessionTokenService
-from src.application.ports.repositories import ISubjectRepository, IUserRepository
+from src.application.ports.auth import IGoogleAuthClient, ISessionTokenService
+from src.application.ports.repositories import IUserRepository
 from src.domain.entities import User
 from src.domain.exceptions import (
     DomainValidationError,
-    DuplicateEntityError,
     EntityNotFoundError,
-    ResourceOwnershipError,
     UnauthorizedError,
 )
 
 logger = logging.getLogger("study_reviewer.auth")
 
-DEMO_EMAIL = "demo@studyreviewer.local"
-DEMO_NAME = "Estudante Demo"
-DEMO_GOOGLE_SUB = "local:demo@studyreviewer.local"
 
-
-class RegisterLocalUserUseCase:
-    """Caso de uso para cadastro de nova conta local com e-mail e senha."""
+class AuthenticateWithGoogleUseCase:
+    """Caso de uso para autenticação via Google OAuth2 / OIDC com JIT Provisioning."""
 
     def __init__(
         self,
+        google_client: IGoogleAuthClient,
         user_repo: IUserRepository,
-        password_hasher: IPasswordHasher,
         token_service: ISessionTokenService,
     ) -> None:
+        self._google_client = google_client
         self._user_repo = user_repo
-        self._password_hasher = password_hasher
         self._token_service = token_service
 
-    def execute(self, input_dto: LocalRegisterInputDTO) -> AuthResultDTO:
-        if len(input_dto.password.strip()) < 8 or len(input_dto.password) > 128:
-            raise DomainValidationError("A senha deve ter entre 8 e 128 caracteres.")
+    def execute(self, input_dto: GoogleAuthInputDTO) -> AuthResultDTO:
+        """Valida o código/token Google, sincroniza o usuário e emite token de sessão."""
+        user_info: GoogleUserInfoDTO
+        if input_dto.code:
+            user_info = self._google_client.exchange_code_for_user_info(
+                code=input_dto.code,
+                redirect_uri=input_dto.redirect_uri,
+            )
+        elif input_dto.id_token:
+            user_info = self._google_client.verify_id_token(input_dto.id_token)
+        else:
+            raise DomainValidationError(
+                "Código ou ID Token do Google é obrigatório para autenticação."
+            )
 
-        clean_email = input_dto.email.strip().lower()
-        clean_name = input_dto.name.strip()
-
-        if self._user_repo.get_by_email(clean_email) is not None:
-            raise DuplicateEntityError("Já existe uma conta cadastrada com este e-mail.")
-
-        hashed_password = self._password_hasher.hash_password(input_dto.password)
-        user = User(
-            google_sub=f"local:{clean_email}",
-            email=clean_email,
-            name=clean_name,
-            password_hash=hashed_password,
-        )
-        self._user_repo.save(user)
-
-        session_token = self._token_service.create_session_token(
-            user_id=user.id,
-            email=user.email,
-        )
-
-        return AuthResultDTO(
-            user_id=user.id,
-            email=user.email,
-            name=user.name,
-            avatar_url=user.avatar_url,
-            session_token=session_token,
-            is_new_user=True,
-        )
-
-
-class AuthenticateLocalUserUseCase:
-    """Caso de uso para autenticação local com e-mail e senha."""
-
-    def __init__(
-        self,
-        user_repo: IUserRepository,
-        password_hasher: IPasswordHasher,
-        token_service: ISessionTokenService,
-    ) -> None:
-        self._user_repo = user_repo
-        self._password_hasher = password_hasher
-        self._token_service = token_service
-
-    def execute(self, input_dto: LocalLoginInputDTO) -> AuthResultDTO:
-        clean_email = input_dto.email.strip().lower()
-        user = self._user_repo.get_by_email(clean_email)
-
-        if (
-            user is None
-            or not user.password_hash
-            or not self._password_hasher.verify_password(input_dto.password, user.password_hash)
-        ):
-            raise UnauthorizedError("E-mail ou senha inválidos.")
-
-        session_token = self._token_service.create_session_token(
-            user_id=user.id,
-            email=user.email,
-        )
-
-        return AuthResultDTO(
-            user_id=user.id,
-            email=user.email,
-            name=user.name,
-            avatar_url=user.avatar_url,
-            session_token=session_token,
-            is_new_user=False,
-        )
-
-
-class AuthenticateDemoUserUseCase:
-    """Caso de uso para acesso instantâneo offline como Estudante Demo."""
-
-    DEMO_EMAIL = DEMO_EMAIL
-    DEMO_NAME = DEMO_NAME
-    DEMO_GOOGLE_SUB = DEMO_GOOGLE_SUB
-
-    def __init__(
-        self,
-        user_repo: IUserRepository,
-        password_hasher: IPasswordHasher,
-        token_service: ISessionTokenService,
-    ) -> None:
-        self._user_repo = user_repo
-        self._password_hasher = password_hasher
-        self._token_service = token_service
-
-    def execute(self) -> AuthResultDTO:
-        user = self._user_repo.get_by_email(self.DEMO_EMAIL)
-        if user is None:
-            user = self._user_repo.get_by_google_sub(self.DEMO_GOOGLE_SUB)
-
+        user = self._user_repo.get_by_google_sub(user_info.sub)
         is_new_user = False
+
         if user is None:
-            hashed_password = self._password_hasher.hash_password(secrets.token_urlsafe(24))
+            user = self._user_repo.get_by_email(user_info.email)
+
+        if user is None:
             user = User(
-                google_sub=self.DEMO_GOOGLE_SUB,
-                email=self.DEMO_EMAIL,
-                name=self.DEMO_NAME,
-                password_hash=hashed_password,
+                google_sub=user_info.sub,
+                email=user_info.email,
+                name=user_info.name,
+                avatar_url=user_info.avatar_url,
             )
             self._user_repo.save(user)
             is_new_user = True
+        else:
+            changed = False
+            if user.google_sub != user_info.sub:
+                user.google_sub = user_info.sub
+                changed = True
+            if user_info.name and user.name != user_info.name:
+                user.name = user_info.name.strip()
+                changed = True
+            if user_info.avatar_url is not None and user.avatar_url != user_info.avatar_url:
+                user.avatar_url = user_info.avatar_url.strip() or None
+                changed = True
+            if changed:
+                self._user_repo.save(user)
 
         session_token = self._token_service.create_session_token(
             user_id=user.id,
@@ -174,6 +105,7 @@ class GetCurrentUserUseCase:
         self._user_repo = user_repo
 
     def execute(self, token: str) -> UserDTO:
+        """Decifra o token de sessão e retorna o perfil resumido do estudante."""
         payload = self._token_service.verify_session_token(token)
         if payload is None:
             raise UnauthorizedError("Sessão inválida ou expirada.")
@@ -192,26 +124,22 @@ class GetCurrentUserUseCase:
 
 
 class LogoutUseCase:
-    """Caso de uso para invalidação e encerramento de sessão."""
+    """Caso de uso para encerramento de sessão."""
 
     def __init__(self, token_service: ISessionTokenService) -> None:
         self._token_service = token_service
 
     def execute(self, token: str) -> None:
-        # Em tokens stateless AES-256-GCM, o logout primário consiste na
-        # exclusão do cookie de sessão no cliente.
-        # Hook para eventual lista de revogação imediata
-        pass
+        """Encerra a sessão stateless (remoção primária do cookie ocorre na camada web)."""
+        _ = token
 
 
 class DeleteAccountUseCase:
-    """Caso de uso para exclusão de conta e dados pessoais (LGPD Art. 18 / Google Play Data Safety).
+    """Caso de uso para exclusão de conta e dados pessoais (LGPD Art. 18).
 
-    Valida a existência do usuário e comanda a exclusão física da conta no repositório.
-    Como o banco está configurado com ON DELETE SET NULL em review_audit_logs e study_events
-    e CASCADE em subjects e user_question_progress, a exclusão remove integralmente os dados
-    pessoais e cadastros mantendo os registros históricos anonimizados para estatísticas
-    agregadas sob o Art. 16, IV da LGPD.
+    A exclusão em cascata remove baralhos, flashcards, árvores, perguntas, progressos
+    e materiais de conhecimento, mantendo os logs de auditoria anonimizados
+    (user_id = NULL) para estatísticas agregadas sob o Art. 16, IV da LGPD.
     """
 
     def __init__(
@@ -223,6 +151,7 @@ class DeleteAccountUseCase:
         self._session_token_service = session_token_service
 
     def execute(self, user_id: UUID) -> None:
+        """Exclui fisicamente a conta do estudante autenticado."""
         user = self._user_repo.get_by_id(user_id)
         if user is None:
             raise EntityNotFoundError("Usuário não encontrado.")
@@ -234,31 +163,4 @@ class DeleteAccountUseCase:
                 "event": "account_deleted",
                 "user_id": str(user_id),
             },
-        )
-
-
-class ToggleSubjectPublicUseCase:
-    """Caso de uso para o proprietário alternar a visibilidade pública de sua matéria."""
-
-    def __init__(self, subject_repo: ISubjectRepository) -> None:
-        self._subject_repo = subject_repo
-
-    def execute(self, user_id: UUID, subject_id: UUID, is_public: bool) -> SubjectDTO:
-        subject = self._subject_repo.get_by_id(subject_id)
-        if subject is None:
-            raise EntityNotFoundError("Matéria não encontrada.")
-
-        if not subject.can_be_edited_by(user_id):
-            raise ResourceOwnershipError("Você não tem permissão para alterar esta matéria.")
-
-        subject.is_public = is_public
-        self._subject_repo.save(subject)
-
-        return SubjectDTO(
-            id=subject.id,
-            name=subject.name,
-            owner_id=subject.owner_id,
-            is_public=subject.is_public,
-            is_owner=True,
-            created_at=subject.created_at,
         )

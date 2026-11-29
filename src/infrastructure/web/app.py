@@ -1,37 +1,52 @@
-"""Fábrica da aplicação FastAPI (Camada 4 - Frameworks & Drivers)."""
+"""Factory FastAPI e registro de rotas, middlewares e handlers globais."""
 
+import html
 import logging
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+import time
+from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
+from fastapi.staticfiles import StaticFiles
 
-from src.adapters.api.controllers import api_router
-from src.adapters.web.controllers import web_router
+from src.domain.entities import User
+from src.domain.exceptions import (
+    DomainValidationError,
+    DuplicateEntityError,
+    EntityNotFoundError,
+    MediaValidationError,
+    NoReviewToUndoError,
+    QuestionNotDueError,
+    ResourceOwnershipError,
+    UnauthorizedError,
+)
 from src.infrastructure.config import settings
-from src.infrastructure.database import Base, engine
+from src.infrastructure.logging import in_memory_log_handler
+from src.infrastructure.security.dependencies import get_current_user_optional
 from src.infrastructure.security.middleware import SecurityHeadersMiddleware
 
 logger = logging.getLogger("study_reviewer")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Gerencia o ciclo de vida da aplicação (startup e shutdown)."""
-    Base.metadata.create_all(bind=engine)
-    yield
-
-
 def create_app() -> FastAPI:
-    """Cria e configura a instância do FastAPI com middlewares e roteadores."""
+    """Constrói e configura a aplicação FastAPI completa."""
+    _ = in_memory_log_handler
+
     app = FastAPI(
         title=settings.APP_NAME,
-        debug=False,
-        lifespan=lifespan,
+        version="2.0.0",
+        description="Study Reviewer — Flashcards FSRS-4.5 e Árvores RPG",
+        docs_url="/docs" if settings.ENVIRONMENT != "production" else None,
+        redoc_url="/redoc" if settings.ENVIRONMENT != "production" else None,
     )
-
-    # Habilita CORS para origens móveis e clientes web
-    from fastapi.middleware.cors import CORSMiddleware
 
     app.add_middleware(
         CORSMiddleware,
@@ -41,23 +56,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    # Adiciona middleware de segurança HTTP
     app.add_middleware(SecurityHeadersMiddleware)
-
-    import time
-    from typing import Any
-
-    from fastapi import Request
-    from fastapi.responses import (
-        HTMLResponse,
-        JSONResponse,
-        PlainTextResponse,
-        RedirectResponse,
-        Response,
-    )
-
-    from src.infrastructure.logging import in_memory_log_handler
 
     @app.middleware("http")
     async def request_logging_middleware(request: Request, call_next: Any) -> Response:
@@ -70,53 +69,50 @@ def create_app() -> FastAPI:
             request.url.path,
             response.status_code,
             duration_ms,
+            extra={
+                "http_method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
         )
         return response
-
-    # Monta arquivos estáticos locais (CSS/JS)
-    from pathlib import Path
-
-    from fastapi.staticfiles import StaticFiles
 
     static_dir = Path(__file__).resolve().parent.parent.parent / "adapters" / "web" / "static"
     if static_dir.exists():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
-    # Registra rotas web (Jinja2 / HTMX) e API REST (JSON)
-
     from src.adapters.api.auth_controllers import api_auth_router
+    from src.adapters.api.flashcard_controllers import api_flashcard_router
     from src.adapters.api.knowledge_controllers import api_knowledge_router
+    from src.adapters.api.media_controllers import api_media_router
     from src.adapters.api.performance_controllers import api_performance_router
     from src.adapters.api.question_controllers import api_question_router
-    from src.adapters.api.studio_controllers import api_studio_router
     from src.adapters.api.study_tree_controllers import (
         api_study_tree_compat_router,
         api_study_tree_router,
     )
     from src.adapters.web.auth_controllers import auth_router, privacy_router
-    from src.adapters.web.knowledge_controllers import web_knowledge_router
+    from src.adapters.web.flashcard_controllers import web_flashcard_router
     from src.adapters.web.performance_controllers import web_performance_router
     from src.adapters.web.question_controllers import web_question_router
     from src.adapters.web.study_tree_web_controllers import web_study_tree_router
-    from src.domain.exceptions import (
-        QuestionNotDueError,
-        QuestionNotFoundError,
-        ResourceOwnershipError,
-        UnauthorizedError,
-    )
 
     @app.exception_handler(ResourceOwnershipError)
-    async def resource_ownership_handler(request: Request, exc: ResourceOwnershipError) -> Response:
+    async def resource_ownership_handler(
+        request: Request,
+        exc: ResourceOwnershipError,
+    ) -> Response:
         if request.url.path.startswith("/api/"):
             return JSONResponse(status_code=403, content={"detail": str(exc)})
-        html_content = (
-            "<!DOCTYPE html><html><body>"
-            "<h1>403 Proibido</h1>"
-            f"<p>{exc}</p>"
-            "<a href='/study'>Voltar ao Estudo</a>"
-            "</body></html>"
+        safe_msg = html.escape(str(exc))
+        body = (
+            "<!DOCTYPE html><html><body style='background:#0f0b08;color:#f5ebd6;"
+            "font-family:sans-serif;padding:2rem;'><h1>403 Proibido</h1>"
+            f"<p>{safe_msg}</p><a href='/flashcards' style='color:#f0c869;'>"
+            "Voltar aos Flashcards</a></body></html>"
         )
-        return HTMLResponse(status_code=403, content=html_content)
+        return HTMLResponse(status_code=403, content=body)
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(request: Request, exc: UnauthorizedError) -> Response:
@@ -126,21 +122,55 @@ def create_app() -> FastAPI:
                 content={"detail": str(exc)},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        return RedirectResponse(url="/auth/login", status_code=303)
+        return RedirectResponse(url="/auth/login", status_code=status.HTTP_303_SEE_OTHER)
 
-    @app.exception_handler(QuestionNotFoundError)
-    async def question_not_found_handler(request: Request, exc: QuestionNotFoundError) -> Response:
+    @app.exception_handler(EntityNotFoundError)
+    async def entity_not_found_handler(
+        request: Request,
+        exc: EntityNotFoundError,
+    ) -> Response:
         if request.url.path.startswith("/api/"):
             return JSONResponse(status_code=404, content={"detail": str(exc)})
-        return HTMLResponse(status_code=404, content=f"<h1>404 Não Encontrado</h1><p>{exc}</p>")
+        safe_msg = html.escape(str(exc))
+        body = (
+            "<!DOCTYPE html><html><body style='background:#0f0b08;color:#f5ebd6;"
+            "font-family:sans-serif;padding:2rem;'><h1>404 Não Encontrado</h1>"
+            f"<p>{safe_msg}</p><a href='/flashcards' style='color:#f0c869;'>"
+            "Voltar aos Flashcards</a></body></html>"
+        )
+        return HTMLResponse(status_code=404, content=body)
+
+    @app.exception_handler(DuplicateEntityError)
+    async def duplicate_entity_handler(
+        request: Request,
+        exc: DuplicateEntityError,
+    ) -> Response:
+        if request.url.path.startswith("/api/"):
+            return JSONResponse(status_code=409, content={"detail": str(exc)})
+        safe_msg = html.escape(str(exc))
+        body = (
+            "<!DOCTYPE html><html><body style='background:#0f0b08;color:#f5ebd6;"
+            "font-family:sans-serif;padding:2rem;'><h1>409 Conflito</h1>"
+            f"<p>{safe_msg}</p><a href='/flashcards' style='color:#f0c869;'>"
+            "Voltar aos Flashcards</a></body></html>"
+        )
+        return HTMLResponse(status_code=409, content=body)
 
     @app.exception_handler(QuestionNotDueError)
-    async def question_not_due_handler(request: Request, exc: QuestionNotDueError) -> Response:
+    @app.exception_handler(NoReviewToUndoError)
+    @app.exception_handler(MediaValidationError)
+    @app.exception_handler(DomainValidationError)
+    async def domain_bad_request_handler(request: Request, exc: Exception) -> Response:
         if request.url.path.startswith("/api/"):
             return JSONResponse(status_code=400, content={"detail": str(exc)})
-        return HTMLResponse(
-            status_code=400, content=f"<h1>400 Requisição Inválida</h1><p>{exc}</p>"
+        safe_msg = html.escape(str(exc))
+        body = (
+            "<!DOCTYPE html><html><body style='background:#0f0b08;color:#f5ebd6;"
+            "font-family:sans-serif;padding:2rem;'><h1>400 Requisição Inválida</h1>"
+            f"<p>{safe_msg}</p><a href='/flashcards' style='color:#f0c869;'>"
+            "Voltar aos Flashcards</a></body></html>"
         )
+        return HTMLResponse(status_code=400, content=body)
 
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception) -> Response:
@@ -153,42 +183,49 @@ def create_app() -> FastAPI:
         if request.url.path.startswith("/api/"):
             return JSONResponse(
                 status_code=500,
-                content={"detail": "Internal Server Error"},
+                content={"detail": "Ocorreu um erro interno inesperado no servidor."},
             )
-        html_content = (
-            "<!DOCTYPE html><html><body>"
-            "<h1>500 Erro Interno do Servidor</h1>"
-            "<p>Ocorreu um erro inesperado no servidor.</p>"
-            "<a href='/study'>Voltar ao Estudo</a>"
-            "</body></html>"
+        body = (
+            "<!DOCTYPE html><html><body style='background:#0f0b08;color:#f5ebd6;"
+            "font-family:sans-serif;padding:2rem;'><h1>500 Erro Interno</h1>"
+            "<p>Ocorreu um erro inesperado. Tente novamente em instantes.</p>"
+            "<a href='/flashcards' style='color:#f0c869;'>"
+            "Voltar aos Flashcards</a></body></html>"
         )
-        return HTMLResponse(status_code=500, content=html_content)
+        return HTMLResponse(status_code=500, content=body)
 
     app.include_router(auth_router)
     app.include_router(privacy_router)
     app.include_router(api_auth_router)
-    app.include_router(web_router)
-    app.include_router(api_router)
+    app.include_router(api_media_router)
+    app.include_router(api_flashcard_router)
+    app.include_router(web_flashcard_router)
     app.include_router(web_question_router)
     app.include_router(api_question_router)
-    app.include_router(web_knowledge_router)
     app.include_router(api_knowledge_router)
     app.include_router(web_performance_router)
     app.include_router(api_performance_router)
-    app.include_router(api_studio_router)
     app.include_router(api_study_tree_router)
     app.include_router(api_study_tree_compat_router)
     app.include_router(web_study_tree_router)
 
+    @app.get("/", include_in_schema=False)
+    def root_redirect(
+        current_user: User | None = Depends(get_current_user_optional),
+    ) -> RedirectResponse:
+        target = "/flashcards" if current_user is not None else "/auth/login"
+        return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+
     @app.get("/health", tags=["Health"])
     async def health_check() -> dict[str, str]:
-        """Endpoint público de monitoramento de integridade e liveness (R$ 0,00)."""
+        """Endpoint público de monitoramento de integridade e liveness."""
         storage = "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql"
         return {
             "status": "healthy",
             "app": settings.APP_NAME,
             "environment": settings.ENVIRONMENT,
             "storage": storage,
+            "algorithm": "FSRS-4.5",
         }
 
     @app.get("/health/logs", tags=["Health"])
@@ -196,7 +233,7 @@ def create_app() -> FastAPI:
         limit: int = 100,
         format: str = "json",
     ) -> Response:
-        """Retorna os logs mais recentes em memória para observabilidade imediata."""
+        """Retorna os logs mais recentes em memória para observabilidade."""
         logs = in_memory_log_handler.get_logs(limit=limit)
         if format == "text":
             lines = [

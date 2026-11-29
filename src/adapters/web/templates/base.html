@@ -141,24 +141,33 @@
                 </a>
                 <nav class="hidden md:flex items-center space-x-2" aria-label="Navegação Principal RPG">
                     <!-- Aba 1: Códice de Habilidades -->
-                    <a href="/study-maps" class="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path == '/' or request.url.path.startswith('/study-maps') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
+                    <a href="/study-maps" class="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path.startswith('/study-maps') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
                         <span>⚔️</span>
-                        <span>Códice de Habilidades</span>
+                        <span>Códice</span>
                     </a>
 
-                    <!-- Aba 2: Provações Diárias -->
-                    <a href="/questions/study" class="relative inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path.startswith('/questions/study') or request.url.path.startswith('/questions') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
-                        <span>🔥</span>
-                        <span>Provações Diárias</span>
-                        <span id="review-badge" class="ml-1.5 inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full {% if not pending_questions_count %}hidden{% endif %}">
-                            {{ pending_questions_count or 0 }}
+                    <!-- Aba 2: Flashcards (Anki FSRS) -->
+                    <a href="/flashcards" class="relative inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path == '/' or request.url.path.startswith('/flashcards') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
+                        <span>🃏</span>
+                        <span>Flashcards</span>
+                        <span id="flashcards-badge" class="ml-1 inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-sky-600 rounded-full {% if not due_flashcards_count %}hidden{% endif %}">
+                            {{ due_flashcards_count or 0 }}
                         </span>
                     </a>
 
-                    <!-- Aba 3: Crônicas & Atributos -->
+                    <!-- Aba 3: Provações Abertas -->
+                    <a href="/questions/study" class="relative inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path.startswith('/questions') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
+                        <span>🔥</span>
+                        <span>Provações</span>
+                        <span id="review-badge" class="ml-1 inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full {% if not due_questions_count %}hidden{% endif %}">
+                            {{ due_questions_count or 0 }}
+                        </span>
+                    </a>
+
+                    <!-- Aba 4: Crônicas & Atributos -->
                     <a href="/performance" class="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-sm font-semibold font-cinzel transition-all {% if request.url.path.startswith('/performance') %}text-[#0c0908] bg-[#c89b3c] shadow-md shadow-[#c89b3c]/30 font-bold{% else %}text-[#a39276] hover:text-[#f0c869] hover:bg-[#1c1612]{% endif %}">
                         <span>🏆</span>
-                        <span>Crônicas & Atributos</span>
+                        <span>Crônicas</span>
                     </a>
                 </nav>
             </div>
@@ -217,23 +226,32 @@
         {% block content %}{% endblock %}
     </main>
 
-    <!-- Barra Inferior de Navegação Mobile (Ergonomia Mobile-First 3 colunas RPG) -->
-    <nav class="md:hidden border-t border-[#785a28]/60 bg-[#14100d] grid grid-cols-3 py-2 sticky bottom-0 z-30 shadow-lg" aria-label="Navegação Inferior Mobile">
-        <a href="/study-maps" class="flex flex-col items-center justify-center py-1 min-h-[48px] text-xs font-cinzel font-semibold {% if request.url.path == '/' or request.url.path.startswith('/study-maps') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
-            <span class="text-xl" aria-hidden="true">⚔️</span>
+    <!-- Barra Inferior de Navegação Mobile (4 colunas Dark RPG) -->
+    <nav class="md:hidden border-t border-[#785a28]/60 bg-[#14100d] grid grid-cols-4 py-2 sticky bottom-0 z-30 shadow-lg" aria-label="Navegação Inferior Mobile">
+        <a href="/study-maps" class="flex flex-col items-center justify-center py-1 min-h-[48px] text-[11px] font-cinzel font-semibold {% if request.url.path.startswith('/study-maps') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
+            <span class="text-lg" aria-hidden="true">⚔️</span>
             <span>Códice</span>
         </a>
-        <a href="/questions/study" class="relative flex flex-col items-center justify-center py-1 min-h-[48px] text-xs font-cinzel font-semibold {% if request.url.path.startswith('/questions/study') or request.url.path.startswith('/questions') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
-            <span class="text-xl relative inline-block" aria-hidden="true">
+        <a href="/flashcards" class="relative flex flex-col items-center justify-center py-1 min-h-[48px] text-[11px] font-cinzel font-semibold {% if request.url.path == '/' or request.url.path.startswith('/flashcards') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
+            <span class="text-lg relative inline-block" aria-hidden="true">
+                🃏
+                <span id="flashcards-badge-mobile" class="absolute -top-1 -right-2 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-sky-600 rounded-full min-w-[16px] h-4 {% if not due_flashcards_count %}hidden{% endif %}">
+                    {{ due_flashcards_count or 0 }}
+                </span>
+            </span>
+            <span>Flashcards</span>
+        </a>
+        <a href="/questions/study" class="relative flex flex-col items-center justify-center py-1 min-h-[48px] text-[11px] font-cinzel font-semibold {% if request.url.path.startswith('/questions') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
+            <span class="text-lg relative inline-block" aria-hidden="true">
                 🔥
-                <span id="review-badge-mobile" class="absolute -top-1 -right-2 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4 {% if not pending_questions_count %}hidden{% endif %}">
-                    {{ pending_questions_count or 0 }}
+                <span id="review-badge-mobile" class="absolute -top-1 -right-2 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4 {% if not due_questions_count %}hidden{% endif %}">
+                    {{ due_questions_count or 0 }}
                 </span>
             </span>
             <span>Provações</span>
         </a>
-        <a href="/performance" class="flex flex-col items-center justify-center py-1 min-h-[48px] text-xs font-cinzel font-semibold {% if request.url.path.startswith('/performance') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
-            <span class="text-xl" aria-hidden="true">🏆</span>
+        <a href="/performance" class="flex flex-col items-center justify-center py-1 min-h-[48px] text-[11px] font-cinzel font-semibold {% if request.url.path.startswith('/performance') %}text-[#f0c869] font-bold{% else %}text-[#a39276]{% endif %}">
+            <span class="text-lg" aria-hidden="true">🏆</span>
             <span>Crônicas</span>
         </a>
     </nav>

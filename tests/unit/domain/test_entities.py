@@ -1,263 +1,197 @@
-"""Testes unitários para as entidades de domínio e invariantes (ADR-001, ADR-002)."""
+"""Testes unitários de MediaItem, Deck e Flashcard (Anki FSRS-4.5)."""
 
-from datetime import date, datetime
-from uuid import UUID, uuid4
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 
-from src.domain.entities import Flashcard, FlashcardPoolSession, Subject, Topic
-from src.domain.exceptions import DomainValidationError
+from src.domain.entities import (
+    MAX_AUDIO_BYTES,
+    MAX_IMAGE_BYTES,
+    Deck,
+    Flashcard,
+    MediaItem,
+)
+from src.domain.exceptions import DomainValidationError, MediaValidationError
+from src.domain.fsrs import RATING_EASY, FSRSConfig, FSRSSchedulerService, FSRSState
 
 
-@pytest.mark.unit
-def test_subject_creation_valid() -> None:
-    """Verifica a instanciação válida de uma Matéria."""
-    sub_id = uuid4()
-    today = date(2026, 10, 2)
-    subject = Subject(id=sub_id, name="  Direito Constitucional  ", created_at=today)
+def test_media_item_validation_image_and_audio() -> None:
+    """Valida criação e limites de MediaItem para imagem e áudio."""
+    img = MediaItem(
+        key="users/u/image/a.png",
+        media_type="image",
+        mime_type="image/png",
+        filename="diagrama.png",
+        size_bytes=1024,
+    )
+    assert img.media_type == "image"
 
-    assert subject.id == sub_id
-    assert subject.name == "Direito Constitucional"  # Trimming validado
-    assert subject.created_at == today
+    aud = MediaItem(
+        key="users/u/audio/v.webm",
+        media_type="AUDIO",
+        mime_type="audio/webm",
+        filename="voz.webm",
+        size_bytes=2048,
+    )
+    assert aud.media_type == "audio"
+
+    with pytest.raises(MediaValidationError, match="Chave"):
+        MediaItem(
+            key="  ", media_type="image", mime_type="image/png", filename="a.png", size_bytes=1
+        )
+    with pytest.raises(MediaValidationError, match="Tipo de mídia"):
+        MediaItem(
+            key="k", media_type="video", mime_type="video/mp4", filename="v.mp4", size_bytes=10
+        )
+    with pytest.raises(MediaValidationError, match="Nome do arquivo"):
+        MediaItem(key="k", media_type="image", mime_type="image/png", filename="  ", size_bytes=10)
+    with pytest.raises(MediaValidationError, match="Tamanho"):
+        MediaItem(
+            key="k", media_type="image", mime_type="image/png", filename="a.png", size_bytes=0
+        )
+    with pytest.raises(MediaValidationError, match="MIME type de imagem"):
+        MediaItem(
+            key="k", media_type="image", mime_type="image/svg+xml", filename="x.svg", size_bytes=10
+        )
+    with pytest.raises(MediaValidationError, match="10 MB"):
+        MediaItem(
+            key="k",
+            media_type="image",
+            mime_type="image/png",
+            filename="big.png",
+            size_bytes=MAX_IMAGE_BYTES + 1,
+        )
+    with pytest.raises(MediaValidationError, match="MIME type de áudio"):
+        MediaItem(
+            key="k", media_type="audio", mime_type="audio/flac", filename="x.flac", size_bytes=10
+        )
+    with pytest.raises(MediaValidationError, match="20 MB"):
+        MediaItem(
+            key="k",
+            media_type="audio",
+            mime_type="audio/mpeg",
+            filename="big.mp3",
+            size_bytes=MAX_AUDIO_BYTES + 1,
+        )
 
 
-@pytest.mark.unit
-def test_subject_default_values() -> None:
-    """Verifica a geração automática de ID e data de criação em Subject."""
-    subject = Subject(name="Matemática")
-    assert isinstance(subject.id, UUID)
-    assert subject.name == "Matemática"
-    assert isinstance(subject.created_at, date)
+def test_deck_validation_and_fsrs_config() -> None:
+    """Valida invariantes do Baralho hierárquico e projeção de FSRSConfig."""
+    uid = uuid4()
+    did = uuid4()
+    deck = Deck(id=did, owner_id=uid, name="  Inglês  ", description="   ")
+    assert deck.name == "Inglês"
+    assert deck.description is None
+    cfg = deck.fsrs_config()
+    assert cfg.desired_retention == 0.90
+
+    with pytest.raises(DomainValidationError, match="Nome"):
+        Deck(owner_id=uid, name="   ")
+    with pytest.raises(DomainValidationError, match="pai de si mesmo"):
+        Deck(id=did, owner_id=uid, name="Ciclo", parent_id=did)
+    with pytest.raises(DomainValidationError, match="novos cartões"):
+        Deck(owner_id=uid, name="Deck", new_cards_per_day=10000)
+    with pytest.raises(DomainValidationError, match="revisões"):
+        Deck(owner_id=uid, name="Deck", max_reviews_per_day=-1)
+    with pytest.raises(DomainValidationError, match="Retenção"):
+        Deck(owner_id=uid, name="Deck", desired_retention=0.50)
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("invalid_name", ["", "   ", "A", "x" * 101])
-def test_subject_invalid_name_raises_domain_error(invalid_name: str) -> None:
-    """Garante que nomes inválidos para Subject sejam rejeitados."""
-    with pytest.raises(
-        DomainValidationError, match="Nome da matéria deve ter entre 2 e 100 caracteres"
-    ):
-        Subject(name=invalid_name)
-
-
-@pytest.mark.unit
-def test_topic_creation_valid() -> None:
-    """Verifica a instanciação válida de um Tema."""
-    subject_id = uuid4()
-    topic = Topic(subject_id=subject_id, name="  Direitos Fundamentais  ")
-
-    assert isinstance(topic.id, UUID)
-    assert topic.subject_id == subject_id
-    assert topic.name == "Direitos Fundamentais"
-    assert isinstance(topic.created_at, date)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("invalid_name", ["", "   ", "A", "z" * 101])
-def test_topic_invalid_name_raises_domain_error(invalid_name: str) -> None:
-    """Garante que nomes inválidos para Topic sejam rejeitados."""
-    with pytest.raises(
-        DomainValidationError, match="Nome do tema deve ter entre 2 e 100 caracteres"
-    ):
-        Topic(subject_id=uuid4(), name=invalid_name)
-
-
-@pytest.mark.unit
-def test_flashcard_creation_valid() -> None:
-    """Verifica a instanciação válida de um Flashcard com position."""
-    topic_id = uuid4()
+def test_flashcard_content_media_and_fsrs_methods() -> None:
+    """Valida criação, mídia-only, edição e transições FSRS no Flashcard."""
+    uid, did = uuid4(), uuid4()
+    now = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
     card = Flashcard(
-        topic_id=topic_id,
-        front="  O que é CF/88?  ",
-        back="  Constituição da República  ",
-        position=100,
+        deck_id=did,
+        owner_id=uid,
+        front_text="Pergunta",
+        back_text="Resposta",
+        tags=("tag1", "tag1", " tag2 "),
+        due_at=now,
     )
+    assert card.tags == ("tag1", "tag2")
+    assert card.mastery_level == 0
+    assert card.is_mature is False
 
-    assert isinstance(card.id, UUID)
-    assert card.topic_id == topic_id
-    assert card.front == "O que é CF/88?"
-    assert card.back == "Constituição da República"
-    assert card.position == 100
-    assert isinstance(card.created_at, date)
-
-
-@pytest.mark.unit
-def test_flashcard_default_position() -> None:
-    """Verifica que a posição padrão é 100."""
-    card = Flashcard(topic_id=uuid4(), front="Pergunta", back="Resposta")
-    assert card.position == 100
-
-
-@pytest.mark.unit
-def test_flashcard_multi_topic_support() -> None:
-    """Valida suporte a múltiplos temas, conversão de lista para tupla e primary_topic_id."""
-    t1, t2, t3 = uuid4(), uuid4(), uuid4()
-    card = Flashcard(topic_ids=[t1, t2, t3], front="Pergunta", back="Resposta")
-    assert card.topic_ids == (t1, t2, t3)
-    assert card.primary_topic_id == t1
-    assert card.topic_id == t1
-
-
-@pytest.mark.unit
-def test_flashcard_empty_topics_raises_error() -> None:
-    """Flashcard sem nenhum tema dispara DomainValidationError."""
-    with pytest.raises(
-        DomainValidationError, match="Flashcard deve estar associado a pelo menos 1 tema."
-    ):
-        Flashcard(topic_ids=(), front="P", back="R")
-
-
-@pytest.mark.unit
-def test_flashcard_more_than_five_topics_raises_error() -> None:
-    """Flashcard com mais de 5 temas dispara DomainValidationError (teto defensivo)."""
-    topics = [uuid4() for _ in range(6)]
-    with pytest.raises(
-        DomainValidationError, match="Flashcard pode estar associado a no máximo 5 temas."
-    ):
-        Flashcard(topic_ids=topics, front="P", back="R")
-
-
-@pytest.mark.unit
-def test_flashcard_duplicate_topics_raises_error() -> None:
-    """Flashcard com temas duplicados dispara DomainValidationError."""
-    dup_id = uuid4()
-    with pytest.raises(DomainValidationError, match="Flashcard não pode conter temas duplicados."):
-        Flashcard(topic_ids=[dup_id, dup_id], front="P", back="R")
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("invalid_front", ["", "   ", "x" * 5001])
-def test_flashcard_invalid_front_raises_error(invalid_front: str) -> None:
-    """Garante que frente vazia ou > 5000 chars seja rejeitada."""
-    with pytest.raises(
-        DomainValidationError, match="Frente do flashcard deve ter entre 1 e 5.000 caracteres"
-    ):
-        Flashcard(topic_id=uuid4(), front=invalid_front, back="Resposta válida")
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("invalid_back", ["", "   ", "y" * 10001])
-def test_flashcard_invalid_back_raises_error(invalid_back: str) -> None:
-    """Garante que verso vazio ou > 10000 chars seja rejeitado."""
-    with pytest.raises(
-        DomainValidationError, match="Verso do flashcard deve ter entre 1 e 10.000 caracteres"
-    ):
-        Flashcard(topic_id=uuid4(), front="Pergunta válida", back=invalid_back)
-
-
-@pytest.mark.unit
-def test_flashcard_invalid_position_raises_error() -> None:
-    """Garante que posição <= 0 seja rejeitada."""
-    msg = "Posição do flashcard deve ser um inteiro positivo maior ou igual a 1"
-    with pytest.raises(DomainValidationError, match=msg):
-        Flashcard(topic_id=uuid4(), front="Pergunta", back="Resposta", position=0)
-
-    with pytest.raises(DomainValidationError, match=msg):
-        Flashcard(topic_id=uuid4(), front="Pergunta", back="Resposta", position=-10)
-
-
-@pytest.mark.unit
-def test_flashcard_pool_session_creation_valid() -> None:
-    """Verifica a criação de sessão com valores padrão."""
-    session = FlashcardPoolSession()
-
-    assert isinstance(session.id, UUID)
-    assert session.subject_id_filter is None
-    assert session.topic_id_filter is None
-    assert session.current_position == 0
-    assert session.round_number == 1
-    assert session.current_index == 0
-    assert session.card_queue == []
-    assert session.is_active is True
-    assert isinstance(session.updated_at, datetime)
-
-
-@pytest.mark.unit
-def test_flashcard_pool_session_invalid_round_raises_error() -> None:
-    """Garante que número de rodada < 1 seja rejeitado."""
-    with pytest.raises(DomainValidationError, match="O número da rodada deve ser >= 1"):
-        FlashcardPoolSession(round_number=0)
-
-
-@pytest.mark.unit
-def test_flashcard_pool_session_invalid_index_raises_error() -> None:
-    """Garante que cursor negativo seja rejeitado com DomainValidationError."""
-    with pytest.raises(DomainValidationError, match="O índice atual não pode ser negativo"):
-        FlashcardPoolSession(current_index=-1)
-
-
-@pytest.mark.unit
-def test_flashcard_pool_session_advance() -> None:
-    """Verifica métodos de transição de estado da sessão."""
-    session = FlashcardPoolSession()
-    session.advance_to(200)
-    assert session.current_position == 200
-
-    session.next_round(initial_position=100)
-    assert session.round_number == 2
-    assert session.current_position == 100
-
-
-@pytest.mark.unit
-def test_flashcard_pool_session_queue_advance_and_round_management() -> None:
-    """Valida get_current_card_id, advance, is_round_finished e start_new_round."""
-    id1, id2 = uuid4(), uuid4()
-    session = FlashcardPoolSession(card_queue=[id1, id2])
-
-    assert session.get_current_card_id() == id1
-    assert session.is_round_finished() is False
-
-    session.advance()
-    assert session.current_index == 1
-    assert session.get_current_card_id() == id2
-    assert session.is_round_finished() is False
-
-    session.advance()
-    assert session.current_index == 2
-    assert session.get_current_card_id() is None
-    assert session.is_round_finished() is True
-
-    # Nova rodada com lista vazia deve disparar erro
-    with pytest.raises(DomainValidationError, match="A nova rodada requer uma lista não-vazia"):
-        session.start_new_round([])
-
-    # Nova rodada válida
-    id3 = uuid4()
-    session.start_new_round([id3])
-    assert session.round_number == 2
-    assert session.current_index == 0
-    assert session.card_queue == [id3]
-    assert session.get_current_card_id() == id3
-    assert session.is_round_finished() is False
-
-
-@pytest.mark.unit
-def test_study_session_exceptions_hierarchy() -> None:
-    """Valida a hierarquia de exceções de sessão de estudo."""
-    from src.domain.exceptions import (
-        DomainException,
-        SessionDesynchronizedError,
-        SessionExpiredError,
-        SessionQueueEmptyError,
-        StudySessionError,
+    # Cartão apenas com imagem na frente e áudio no verso é válido
+    img = MediaItem(
+        key="users/1/image/1.png",
+        media_type="image",
+        mime_type="image/png",
+        filename="1.png",
+        size_bytes=50,
     )
+    aud = MediaItem(
+        key="users/1/audio/2.mp3",
+        media_type="audio",
+        mime_type="audio/mpeg",
+        filename="2.mp3",
+        size_bytes=50,
+    )
+    media_card = Flashcard(
+        deck_id=did,
+        owner_id=uid,
+        front_text="",
+        back_text="",
+        front_media=(img,),
+        back_media=(aud,),
+    )
+    assert media_card.front_media == (img,)
 
-    err1 = SessionExpiredError("Sessão expirada")
-    err2 = SessionQueueEmptyError("Fila vazia")
-    err3 = SessionDesynchronizedError("Cursor dessincronizado")
+    with pytest.raises(DomainValidationError, match="frente"):
+        Flashcard(deck_id=did, owner_id=uid, front_text="  ", back_text="ok")
+    with pytest.raises(DomainValidationError, match="verso"):
+        Flashcard(deck_id=did, owner_id=uid, front_text="ok", back_text="  ")
+    with pytest.raises(DomainValidationError, match="50"):
+        Flashcard(deck_id=did, owner_id=uid, front_text="ok", back_text="ok", tags=("t" * 51,))
+    with pytest.raises(DomainValidationError, match="20 tags"):
+        Flashcard(
+            deck_id=did,
+            owner_id=uid,
+            front_text="ok",
+            back_text="ok",
+            tags=tuple(f"t{i}" for i in range(21)),
+        )
+    with pytest.raises(DomainValidationError, match="10.000"):
+        Flashcard(deck_id=did, owner_id=uid, front_text="a" * 10_001, back_text="ok")
+    with pytest.raises(DomainValidationError, match="10.000"):
+        Flashcard(deck_id=did, owner_id=uid, front_text="ok", back_text="b" * 10_001)
+    with pytest.raises(DomainValidationError, match="10 mídias"):
+        Flashcard(
+            deck_id=did,
+            owner_id=uid,
+            front_text="ok",
+            back_text="ok",
+            front_media=tuple(img for _ in range(11)),
+        )
 
-    for err in [err1, err2, err3]:
-        assert isinstance(err, StudySessionError)
-        assert isinstance(err, DomainException)
+    card.update_content(
+        front_text="Nova Frente",
+        back_text="Novo Verso",
+        front_media=(img,),
+        back_media=(),
+        tags=("python", "srs"),
+        autoplay_audio=False,
+    )
+    assert card.front_text == "Nova Frente"
+    assert card.autoplay_audio is False
 
+    after = FSRSSchedulerService.review(card.fsrs_state(), RATING_EASY, now, FSRSConfig())
+    card.apply_fsrs_state(after)
+    assert card.state == "REVIEW"
 
-@pytest.mark.unit
-def test_subject_permissions_with_none_user_id() -> None:
-    """Valida can_be_edited_by e can_be_studied_by com user_id nulo (None)."""
-    subject_private = Subject(name="Direito Civil", owner_id=uuid4(), is_public=False)
-    assert subject_private.can_be_edited_by(None) is False
-    assert subject_private.can_be_studied_by(None) is False
-
-    subject_public = Subject(name="Direito Público", owner_id=uuid4(), is_public=True)
-    assert subject_public.can_be_edited_by(None) is False
-    assert subject_public.can_be_studied_by(None) is True
+    card.apply_fsrs_state(
+        FSRSState(
+            state="REVIEW",
+            stability=22.0,
+            difficulty=4.0,
+            due_at=now + timedelta(days=22),
+            last_reviewed_at=now,
+            reps=3,
+            lapses=0,
+            step_index=0,
+        )
+    )
+    assert card.is_mature is True
+    assert card.mastery_level >= 4

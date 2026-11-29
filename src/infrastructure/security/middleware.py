@@ -24,16 +24,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Controle de Referrer
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
-        # Restrição de APIs de hardware sensíveis
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        # Permite captura de áudio via microfone apenas na própria origem (gravação de flashcards)
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=()"
 
-        # Content Security Policy estritamente offline ('self')
+        # CSP permitindo assets locais, blob URLs e S3 Presigned URLs
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self' data:; "
+            "default-src 'self' data: blob:; "
             "style-src 'self' 'unsafe-inline'; "
             "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-            "connect-src 'self'; "
-            "img-src 'self' data:; "
+            "connect-src 'self' https://*.amazonaws.com; "
+            "img-src 'self' data: blob: https://*.amazonaws.com https://*.googleusercontent.com; "
+            "media-src 'self' data: blob: https://*.amazonaws.com; "
             "font-src 'self' data:;"
         )
 
