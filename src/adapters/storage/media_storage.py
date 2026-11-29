@@ -1,13 +1,14 @@
-"""Implementação de IMediaStorage em disco local e Amazon S3 (Clean Architecture - Camada 3)."""
+"""Implementação de IMediaStorage em disco local e banco relacional (Camada 3 - Adaptadores)."""
 
 import asyncio
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote
+from uuid import UUID
 
-import boto3
-from botocore.exceptions import ClientError
+from fastapi import Depends
+from sqlalchemy.orm import Session
 
+from src.adapters.persistence.models import MediaObjectModel
 from src.application.ports.media_storage import (
     IMediaStorage,
     build_local_media_get_url,
@@ -16,6 +17,7 @@ from src.application.ports.media_storage import (
 )
 from src.domain.exceptions import EntityNotFoundError, MediaValidationError
 from src.infrastructure.config import settings
+from src.infrastructure.database import get_db
 
 
 class LocalMediaStorageAdapter:
@@ -93,67 +95,70 @@ class LocalMediaStorageAdapter:
         return build_local_media_get_url(cleaned)
 
 
-class S3MediaStorageAdapter:
-    """Armazenamento privado em Amazon S3 com URLs pré-assinadas."""
+class DatabaseMediaStorageAdapter:
+    """Armazenamento privado de mídias no PostgreSQL (Neon Free Tier) ou SQLite."""
 
-    def __init__(
-        self,
-        bucket_name: str,
-        region_name: str | None = None,
-        s3_client: Any = None,
-    ) -> None:
-        if not bucket_name.strip():
-            raise MediaValidationError("Nome do bucket S3 não pode ser vazio.")
-        self._bucket_name = bucket_name.strip()
-        self._region_name = region_name or settings.effective_aws_region
-        self._client = s3_client or boto3.client("s3", region_name=self._region_name)
+    def __init__(self, session: Session) -> None:
+        self._session = session
 
     @property
     def backend_name(self) -> str:
-        """Identificador do backend S3."""
-        return "s3"
+        """Identificador do backend relacional."""
+        return "database"
+
+    @staticmethod
+    def _extract_owner_id(cleaned_key: str) -> UUID:
+        parts = cleaned_key.split("/")
+        if len(parts) < 3 or parts[0] != "users":
+            raise MediaValidationError("Chave de mídia deve iniciar com 'users/<uuid>/'.")
+        try:
+            return UUID(parts[1])
+        except ValueError as exc:
+            raise MediaValidationError(
+                "Identificador de usuário inválido na chave de mídia."
+            ) from exc
 
     async def put_bytes(self, key: str, data: bytes, mime_type: str) -> str:
-        """Envia bytes para o bucket S3 privado."""
+        """Persiste ou atualiza bytes da mídia na tabela media_objects."""
         cleaned = validate_media_key_format(key)
         base_mime = normalize_mime_type(mime_type)
+        owner_id = self._extract_owner_id(cleaned)
 
-        def _put() -> None:
-            self._client.put_object(
-                Bucket=self._bucket_name,
-                Key=cleaned,
-                Body=data,
-                ContentType=base_mime,
+        existing = self._session.get(MediaObjectModel, cleaned)
+        if existing is not None:
+            existing.mime_type = base_mime
+            existing.size_bytes = len(data)
+            existing.data = data
+        else:
+            self._session.add(
+                MediaObjectModel(
+                    key=cleaned,
+                    owner_id=owner_id,
+                    mime_type=base_mime,
+                    size_bytes=len(data),
+                    data=data,
+                )
             )
-
-        await asyncio.to_thread(_put)
+        self._session.flush()
+        self._session.commit()
         return cleaned
 
     async def get_bytes(self, key: str) -> bytes:
-        """Baixa bytes de objeto privado no S3."""
+        """Recupera os bytes da mídia armazenada no banco de dados."""
         cleaned = validate_media_key_format(key)
-
-        def _get() -> bytes:
-            try:
-                response = self._client.get_object(Bucket=self._bucket_name, Key=cleaned)
-            except ClientError as exc:
-                code = str(exc.response.get("Error", {}).get("Code", ""))
-                if code in {"NoSuchKey", "404", "NotFound"}:
-                    raise EntityNotFoundError("Arquivo de mídia não encontrado no S3.") from exc
-                raise
-            body = response["Body"].read()
-            return bytes(body)
-
-        return await asyncio.to_thread(_get)
+        row = self._session.get(MediaObjectModel, cleaned)
+        if row is None:
+            raise EntityNotFoundError("Arquivo de mídia não encontrado.")
+        return bytes(row.data)
 
     async def delete_object(self, key: str) -> None:
-        """Exclui objeto do S3 de forma idempotente."""
+        """Remove a mídia do banco de dados de forma idempotente."""
         cleaned = validate_media_key_format(key)
-
-        def _delete() -> None:
-            self._client.delete_object(Bucket=self._bucket_name, Key=cleaned)
-
-        await asyncio.to_thread(_delete)
+        row = self._session.get(MediaObjectModel, cleaned)
+        if row is not None:
+            self._session.delete(row)
+            self._session.flush()
+            self._session.commit()
 
     async def create_presigned_put_url(
         self,
@@ -161,55 +166,25 @@ class S3MediaStorageAdapter:
         mime_type: str,
         expires_in: int = 300,
     ) -> str:
-        """Gera URL pré-assinada PUT no S3 restrita ao Content-Type validado."""
+        """Retorna endpoint autenticado PUT para envio direto dos bytes ao banco."""
+        _ = (normalize_mime_type(mime_type), expires_in)
         cleaned = validate_media_key_format(key)
-        base_mime = normalize_mime_type(mime_type)
-
-        def _presign_put() -> str:
-            return str(
-                self._client.generate_presigned_url(
-                    "put_object",
-                    Params={
-                        "Bucket": self._bucket_name,
-                        "Key": cleaned,
-                        "ContentType": base_mime,
-                    },
-                    ExpiresIn=expires_in,
-                    HttpMethod="PUT",
-                )
-            )
-
-        return await asyncio.to_thread(_presign_put)
+        return f"/api/v1/media/upload?key={quote(cleaned, safe='/')}"
 
     async def create_presigned_get_url(
         self,
         key: str,
         expires_in: int = 3600,
     ) -> str:
-        """Gera URL pré-assinada GET no S3 com expiração configurável."""
+        """Retorna endpoint autenticado GET para leitura segura da mídia no banco."""
+        _ = expires_in
         cleaned = validate_media_key_format(key)
-
-        def _presign_get() -> str:
-            return str(
-                self._client.generate_presigned_url(
-                    "get_object",
-                    Params={"Bucket": self._bucket_name, "Key": cleaned},
-                    ExpiresIn=expires_in,
-                    HttpMethod="GET",
-                )
-            )
-
-        return await asyncio.to_thread(_presign_get)
+        return build_local_media_get_url(cleaned)
 
 
-def get_media_storage() -> IMediaStorage:
-    """Fábrica padrão que instancia S3 ou Disco Local segundo as configurações."""
+def get_media_storage(db: Session = Depends(get_db)) -> IMediaStorage:
+    """Fábrica padrão que instancia Banco Relacional (Neon/SQLite) ou Disco Local."""
     backend = settings.MEDIA_STORAGE_BACKEND.strip().lower()
-    if backend == "s3":
-        if not settings.MEDIA_S3_BUCKET.strip():
-            raise ValueError("MEDIA_S3_BUCKET é obrigatório quando MEDIA_STORAGE_BACKEND=s3.")
-        return S3MediaStorageAdapter(
-            bucket_name=settings.MEDIA_S3_BUCKET,
-            region_name=settings.effective_aws_region,
-        )
+    if backend == "database":
+        return DatabaseMediaStorageAdapter(session=db)
     return LocalMediaStorageAdapter(base_dir=settings.LOCAL_MEDIA_DIR)

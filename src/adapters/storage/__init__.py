@@ -1,13 +1,13 @@
 """Adaptadores concretos de armazenamento de arquivos e mídia."""
 
 from src.adapters.storage.media_storage import (
+    DatabaseMediaStorageAdapter,
     LocalMediaStorageAdapter,
-    S3MediaStorageAdapter,
     get_media_storage,
 )
 
 __all__ = [
+    "DatabaseMediaStorageAdapter",
     "LocalMediaStorageAdapter",
-    "S3MediaStorageAdapter",
     "get_media_storage",
 ]

@@ -28,11 +28,8 @@ class Settings(BaseSettings):
     # Redis Cache & Efêmero (opcional)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Storage de Mídia (S3 em produção/staging ou local em dev/testes)
+    # Storage de Mídia ('database' em produção/staging no Neon PostgreSQL ou 'local' em dev/testes)
     MEDIA_STORAGE_BACKEND: str = "local"
-    MEDIA_S3_BUCKET: str = ""
-    AWS_REGION: str = "sa-east-1"
-    AWS_REGION_APP: str = ""
     LOCAL_MEDIA_DIR: str = ".local_media"
 
     # CORS Configuration
@@ -44,11 +41,6 @@ class Settings(BaseSettings):
         "http://10.0.2.2:8000",
     ]
     CORS_ALLOW_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$"
-
-    @property
-    def effective_aws_region(self) -> str:
-        """Retorna a região AWS configurada pela app ou pelo runtime Lambda."""
-        return self.AWS_REGION_APP or self.AWS_REGION
 
 
 settings = Settings()

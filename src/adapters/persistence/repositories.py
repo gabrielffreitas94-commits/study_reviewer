@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from src.adapters.persistence.mappers import (
@@ -26,6 +26,7 @@ from src.adapters.persistence.models import (
     DeckModel,
     FlashcardModel,
     KnowledgeSourceModel,
+    MediaObjectModel,
     QuestionModel,
     ReviewAuditLogModel,
     StudyEdgeModel,
@@ -95,6 +96,9 @@ class SqlAlchemyUserRepository(IUserRepository):
         stmt = select(UserModel).where(UserModel.id == user_id)
         user = self._session.scalars(stmt).first()
         if user:
+            self._session.execute(
+                delete(MediaObjectModel).where(MediaObjectModel.owner_id == user_id)
+            )
             self._session.delete(user)
             self._session.flush()
 

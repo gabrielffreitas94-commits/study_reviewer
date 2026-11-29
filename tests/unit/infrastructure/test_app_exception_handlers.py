@@ -117,5 +117,5 @@ def test_health_root_redirect_and_settings(app_with_test_routes: TestClient) -> 
     assert root_res.status_code == 303
     assert root_res.headers["location"] == "/auth/login"
 
-    cfg = Settings(SECRET_KEY="x" * 32, ENVIRONMENT="production", AWS_REGION_APP="us-west-2")
-    assert cfg.effective_aws_region == "us-west-2"
+    cfg = Settings(SECRET_KEY="x" * 32, ENVIRONMENT="production", MEDIA_STORAGE_BACKEND="database")
+    assert cfg.MEDIA_STORAGE_BACKEND == "database"

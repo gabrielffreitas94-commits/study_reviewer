@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Study Reviewer** é uma plataforma web de revisão ativa e repetição espaçada movida pelo algoritmo **Anki FSRS-4.5** (*Zero IA*), construída com **FastAPI**, **Jinja2**, **HTMX**, **Tailwind CSS**, **SQLAlchemy**, **Google OAuth 2.0**, **Amazon S3** e **PostgreSQL (Neon) / SQLite** segundo a **Clean Architecture**.
+**Study Reviewer** é uma plataforma web de revisão ativa e repetição espaçada movida pelo algoritmo **Anki FSRS-4.5** (*Zero IA*), construída com **FastAPI**, **Jinja2**, **HTMX**, **Tailwind CSS**, **SQLAlchemy**, **Google OAuth 2.0**, **AWS Lambda (Always Free)**, **Cloudflare Workers Free** e **PostgreSQL (Neon Free Tier) / SQLite** segundo a **Clean Architecture**.
 
 ## Recursos Principais
 
@@ -27,7 +27,7 @@ Consulte [ADR-001](docs/adrs/ADR-001-clean-architecture-layering.md) e [ADR-011]
 src/
 ├── domain/           # Entidades puras, exceções e motor FSRS-4.5
 ├── application/      # Casos de uso, DTOs e portas (repositórios e IMediaStorage)
-├── adapters/         # Controllers FastAPI/HTMX, Storage S3/Local, Repositórios SQLAlchemy
+├── adapters/         # Controllers FastAPI/HTMX, Storage DB/Local, Repositórios SQLAlchemy
 └── infrastructure/   # Config, DB, Google OAuth, AES-256-GCM, Security Headers, Lambda Mangum
 ```
 

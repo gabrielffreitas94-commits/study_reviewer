@@ -1,17 +1,18 @@
-"""Testes unitários e de segurança para IMediaStorage (Disco Local e Amazon S3 via moto)."""
+"""Testes unitários e de segurança para IMediaStorage (Disco Local e Banco Relacional)."""
 
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-import boto3
 import pytest
-from botocore.exceptions import ClientError
-from moto import mock_aws
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
 
+from src.adapters.persistence.models import MediaObjectModel, UserModel
+from src.adapters.persistence.repositories import SqlAlchemyUserRepository
 from src.adapters.storage.media_storage import (
+    DatabaseMediaStorageAdapter,
     LocalMediaStorageAdapter,
-    S3MediaStorageAdapter,
     get_media_storage,
 )
 from src.application.ports.media_storage import (
@@ -23,6 +24,7 @@ from src.application.ports.media_storage import (
     validate_media_payload,
 )
 from src.domain.exceptions import EntityNotFoundError, MediaValidationError, ResourceOwnershipError
+from src.infrastructure.database import Base
 
 
 def test_media_payload_validators_and_key_builder() -> None:
@@ -69,7 +71,7 @@ def test_media_payload_validators_and_key_builder() -> None:
 @pytest.mark.security
 def test_media_key_ownership_blocks_idor_and_path_traversal() -> None:
     """
-    Vulnerabilidade prevenida: IDOR em chaves de objeto S3/Disco e Path Traversal (../).
+    Vulnerabilidade prevenida: IDOR em chaves de objeto e Path Traversal (../).
     Garantia de segurança: Chaves de outros usuários lançam ResourceOwnershipError e caminhos com
     '..', barras invertidas ou nulos são bloqueados com MediaValidationError antes de tocar I/O.
     """
@@ -125,55 +127,83 @@ async def test_local_media_storage_blocks_symlink_escape(tmp_path: Path) -> None
 
 
 @pytest.mark.anyio
-async def test_s3_media_storage_adapter_with_moto() -> None:
-    """Testa operações completas no S3MediaStorageAdapter usando moto mock_aws."""
-    with mock_aws():
-        s3 = boto3.client("s3", region_name="us-east-1")
-        s3.create_bucket(Bucket="test-media-bucket")
+async def test_database_media_storage_adapter_crud_upsert_and_lgpd_cleanup() -> None:
+    """Valida persistência, upsert, URLs, validação de chave e remoção LGPD em banco relacional."""
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    event.listen(engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys=ON"))
+    Base.metadata.create_all(bind=engine)
+    session_factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
-        storage = S3MediaStorageAdapter(bucket_name="test-media-bucket", region_name="us-east-1")
-        assert storage.backend_name == "s3"
+    with session_factory() as session:
+        owner_id = uuid4()
+        session.add(
+            UserModel(
+                id=owner_id,
+                google_sub=f"sub-{owner_id.hex}",
+                email="media@example.com",
+                name="Media Tester",
+            )
+        )
+        session.commit()
 
-        key = "users/u1/audio/rec.webm"
-        await storage.put_bytes(key, b"AUDIO_BYTES", "audio/webm")
-        assert await storage.get_bytes(key) == b"AUDIO_BYTES"
+        storage = DatabaseMediaStorageAdapter(session=session)
+        assert storage.backend_name == "database"
 
-        put_url = await storage.create_presigned_put_url(key, "audio/webm", expires_in=120)
+        key = f"users/{owner_id}/audio/rec.webm"
+        put_url = await storage.create_presigned_put_url(key, "audio/webm;codecs=opus", 120)
         get_url = await storage.create_presigned_get_url(key, expires_in=600)
-        assert "test-media-bucket" in put_url
-        assert "test-media-bucket" in get_url
+        assert put_url == f"/api/v1/media/upload?key={key}"
+        assert get_url == f"/api/v1/media/files/{key}"
 
+        assert await storage.put_bytes(key, b"AUDIO_V1", "audio/webm;codecs=opus") == key
+        assert await storage.get_bytes(key) == b"AUDIO_V1"
+
+        # Sobrescrita (upsert) na mesma chave atualiza payload e metadados
+        await storage.put_bytes(key, b"AUDIO_V2_UPDATED", "audio/webm")
+        assert await storage.get_bytes(key) == b"AUDIO_V2_UPDATED"
+        row = session.get(MediaObjectModel, key)
+        assert row is not None
+        assert row.size_bytes == len(b"AUDIO_V2_UPDATED")
+        assert row.owner_id == owner_id
+
+        # Deleção e idempotência
+        await storage.delete_object(key)
         await storage.delete_object(key)
         with pytest.raises(EntityNotFoundError):
             await storage.get_bytes(key)
 
-        with pytest.raises(MediaValidationError):
-            S3MediaStorageAdapter(bucket_name="   ")
+        # Validação estrita de prefixo users/<uuid>/...
+        with pytest.raises(MediaValidationError, match="users/<uuid>"):
+            await storage.put_bytes("public/avatar.png", b"x", "image/png")
+        with pytest.raises(MediaValidationError, match="users/<uuid>"):
+            await storage.put_bytes("users/onlytwo", b"x", "image/png")
+        with pytest.raises(MediaValidationError, match="Identificador de usuário inválido"):
+            await storage.put_bytes("users/not-a-uuid/image/a.png", b"x", "image/png")
 
-        # Erro S3 diferente de 404 deve ser relançado
-        class _FailingClient:
-            def get_object(self, **kwargs: object) -> object:
-                raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        # Limpeza explícita LGPD via SqlAlchemyUserRepository.delete
+        second_key = f"users/{owner_id}/image/pic.png"
+        await storage.put_bytes(second_key, b"PNG_BYTES", "image/png")
+        assert session.get(MediaObjectModel, second_key) is not None
 
-        bad_storage = S3MediaStorageAdapter("b", "us-east-1", s3_client=_FailingClient())
-        with pytest.raises(ClientError):
-            await bad_storage.get_bytes("users/u1/audio/rec.webm")
+        user_repo = SqlAlchemyUserRepository(session)
+        user_repo.delete(owner_id)
+        session.commit()
+        assert session.get(MediaObjectModel, second_key) is None
 
 
 def test_get_media_storage_factory(tmp_path: Path) -> None:
-    """Verifica fábrica get_media_storage alternando local e s3."""
-    with patch("src.adapters.storage.media_storage.settings") as mock_settings:
-        mock_settings.MEDIA_STORAGE_BACKEND = "local"
-        mock_settings.LOCAL_MEDIA_DIR = str(tmp_path)
-        assert isinstance(get_media_storage(), LocalMediaStorageAdapter)
+    """Verifica fábrica get_media_storage alternando local e database (Neon/SQLite)."""
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    session = sessionmaker(bind=engine)()
+    try:
+        with patch("src.adapters.storage.media_storage.settings") as mock_settings:
+            mock_settings.MEDIA_STORAGE_BACKEND = "local"
+            mock_settings.LOCAL_MEDIA_DIR = str(tmp_path)
+            assert isinstance(get_media_storage(db=session), LocalMediaStorageAdapter)
 
-        mock_settings.MEDIA_STORAGE_BACKEND = "s3"
-        mock_settings.MEDIA_S3_BUCKET = ""
-        with pytest.raises(ValueError, match="MEDIA_S3_BUCKET"):
-            get_media_storage()
-
-        mock_settings.MEDIA_S3_BUCKET = "prod-bucket"
-        mock_settings.effective_aws_region = "sa-east-1"
-        with mock_aws():
-            adapter = get_media_storage()
-            assert isinstance(adapter, S3MediaStorageAdapter)
+            mock_settings.MEDIA_STORAGE_BACKEND = "database"
+            adapter = get_media_storage(db=session)
+            assert isinstance(adapter, DatabaseMediaStorageAdapter)
+            assert adapter.backend_name == "database"
+    finally:
+        session.close()
