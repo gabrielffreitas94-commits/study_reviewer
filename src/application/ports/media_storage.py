@@ -48,7 +48,7 @@ _MIME_TO_EXTENSION: dict[str, str] = {
 
 @dataclass(frozen=True, slots=True)
 class PresignedUploadSpec:
-    """Especificação retornada ao cliente para envio de mídia (S3 direto ou API local)."""
+    """Especificação retornada ao cliente para envio de mídia (Banco Relacional ou API local)."""
 
     key: str
     upload_url: str
@@ -160,7 +160,7 @@ class IMediaStorage(Protocol):
 
     @property
     def backend_name(self) -> str:
-        """Identificador do provedor ativo ('local' ou 's3')."""
+        """Identificador do provedor ativo ('local' ou 'database')."""
         ...
 
     async def put_bytes(self, key: str, data: bytes, mime_type: str) -> str:

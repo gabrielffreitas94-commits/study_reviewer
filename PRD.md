@@ -6,7 +6,7 @@
 > - **Motor Anki FSRS-4.5 Unificado:** Implementação pura em Python do algoritmo **FSRS-4.5** (retenção alvo configurável, padrão `0.90`; 4 botões *Errei / Difícil / Bom / Fácil* com preview dinâmico de intervalo) aplicado tanto a **Flashcards** quanto a **Provações Abertas**.
 > - **Sistema de Flashcards Estilo Anki Completo:** Baralhos hierárquicos (`Pai::Filho`), cotas diárias de cartões novos e revisões, cartões Frente/Verso em Markdown/LaTeX com imagens (`Ctrl+V` / arquivo) e gravações de áudio (`MediaRecorder`), edição rápida inline, suspensão, desfazer (*Undo*), navegador de cartões e importação de pacotes `.apkg`.
 > - **Códice de Habilidades (Árvore RPG):** Grafo acíclico dirigido (DAG) com níveis `0..6` derivados da estabilidade $S$ FSRS, modo Treino Livre, Tomo Teórico Markdown e materiais didáticos locais (`.pdf`, `.docx`, `.txt`, `.md`).
-> - **Google OAuth 2.0 & Infraestrutura Cloud:** Autenticação exclusiva via Google OAuth2 / OIDC com cookies AES-256-GCM, deploy em AWS Lambda + Neon PostgreSQL e mídia privada em Amazon S3 (`Presigned URLs`).
+> - **Google OAuth 2.0 & Infraestrutura 100% Always Free (R\$ 0,00):** Autenticação exclusiva via Google OAuth2 / OIDC com cookies AES-256-GCM, deploy em AWS Lambda (Function URL) + Cloudflare Workers Free + Amazon ECR (< 500 MB), Neon PostgreSQL Free Plan e mídia privada na tabela `media_objects`.
 > - **Crônicas & LGPD:** Retenção real (*True Retention*), itens maduros ($\ge 21$ dias), previsão dos próximos 7 dias, auditoria histórica imutável, exportação **CSV/JSON** e exclusão completa de conta.
 
 ---
@@ -27,9 +27,9 @@
 src/
 ├── domain/           # Entidades, exceções e motor FSRS-4.5 puro (zero I/O)
 ├── application/      # Casos de uso, DTOs e portas (IDeckRepository, IMediaStorage, etc.)
-├── adapters/         # API REST FastAPI, Web Jinja2/HTMX, Persistência SQLAlchemy e Storage S3/Local
+├── adapters/         # API REST FastAPI, Web Jinja2/HTMX, Persistência SQLAlchemy e Storage DB/Local
 └── infrastructure/   # Config Pydantic, SQLite/PostgreSQL, OAuth Google, AES-256-GCM, Mangum Lambda
 ```
 
-### 2.1 Persistência Limpa (10 Tabelas de Domínio)
-`users`, `decks`, `flashcards`, `study_maps`, `study_nodes`, `study_edges`, `knowledge_sources`, `questions`, `user_question_progress`, `review_audit_logs` (baseline Alembic `0001_clean_anki_fsrs`).
+### 2.1 Persistência Limpa (11 Tabelas de Domínio — R\$ 0,00 Always Free)
+`users`, `decks`, `flashcards`, `study_maps`, `study_nodes`, `study_edges`, `knowledge_sources`, `questions`, `user_question_progress`, `review_audit_logs` (`0001_clean_anki_fsrs`) e `media_objects` (`0002_media_objects`).

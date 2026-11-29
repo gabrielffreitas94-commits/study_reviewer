@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  Study Reviewer — Infraestrutura Serverless na AWS
-  (AWS Lambda + Function URL + Amazon S3 MediaBucket + CloudWatch)
+  Study Reviewer — Infraestrutura Serverless 100% Sempre Gratuita (R$ 0,00 / Always Free)
+  (AWS Lambda Container Image + Function URL + Neon PostgreSQL Free Tier)
 
 Parameters:
   EnvironmentName:
@@ -12,13 +12,13 @@ Parameters:
   DatabaseUrl:
     Type: String
     NoEcho: true
-    Description: 'URL de conexao do PostgreSQL Serverless (Neon)'
+    Description: 'URL de conexao do PostgreSQL Serverless (Neon Free Plan)'
 
   RedisUrl:
     Type: String
     NoEcho: true
     Default: ""
-    Description: 'URL de conexao do Redis Serverless (Opcional)'
+    Description: 'URL de conexao opcional'
 
   SecretKey:
     Type: String
@@ -46,47 +46,11 @@ Parameters:
     Default: ""
     Description: 'ARN da Role IAM de execucao do Lambda (se omitido, sera criada pelo template)'
 
-  FunctionUrlAuthType:
-    Type: String
-    Default: NONE
-    AllowedValues:
-      - NONE
-      - AWS_IAM
-    Description: 'Modo de autenticacao da Function URL (NONE ou AWS_IAM)'
-
 Conditions:
   CreateLambdaRole: !Equals [!Ref LambdaRoleArn, ""]
-  IsPublicUrlAuth: !Equals [!Ref FunctionUrlAuthType, "NONE"]
 
 Resources:
-  # 1. Bucket S3 Privado para Midias de Flashcards (Imagens, Audios e Pacotes .apkg)
-  MediaBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub 'study-reviewer-media-${AWS::AccountId}-${EnvironmentName}'
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      CorsConfiguration:
-        CorsRules:
-          - AllowedHeaders:
-              - '*'
-            AllowedMethods:
-              - GET
-              - PUT
-              - HEAD
-            AllowedOrigins:
-              - '*'
-            MaxAge: 3600
-      Tags:
-        - Key: Project
-          Value: StudyReviewer
-        - Key: Environment
-          Value: !Ref EnvironmentName
-
-  # 2. IAM Role para Execucao da Funcao Lambda com Permissoes Minimas
+  # 1. IAM Role para Execucao da Funcao Lambda com Permissoes Minimas (Always Free)
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Condition: CreateLambdaRole
@@ -101,27 +65,13 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-      Policies:
-        - PolicyName: !Sub 'S3MediaAccess-${EnvironmentName}'
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - s3:PutObject
-                  - s3:GetObject
-                  - s3:DeleteObject
-                  - s3:ListBucket
-                Resource:
-                  - !GetAtt MediaBucket.Arn
-                  - !Sub '${MediaBucket.Arn}/*'
 
-  # 3. Funcao AWS Lambda Executando o Study Reviewer
+  # 2. Funcao AWS Lambda Executando o Study Reviewer (Container ECR < 500 MB)
   StudyReviewerFunction:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub 'study-reviewer-${EnvironmentName}'
-      Description: 'Backend Study Reviewer FastAPI (Serverless)'
+      Description: 'Backend Study Reviewer FastAPI (Serverless Always Free — FSRS-4.5 & Zero IA)'
       PackageType: Image
       Code:
         ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/study-reviewer:${EnvironmentName}'
@@ -139,21 +89,19 @@ Resources:
           GOOGLE_CLIENT_ID: !Ref GoogleClientId
           GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
           GOOGLE_REDIRECT_URI: !Ref GoogleRedirectUri
-          MEDIA_STORAGE_BACKEND: "s3"
-          MEDIA_S3_BUCKET: !Ref MediaBucket
-          AWS_REGION_APP: !Ref AWS::Region
+          MEDIA_STORAGE_BACKEND: "database"
       Tags:
         - Key: Project
           Value: StudyReviewer
         - Key: Environment
           Value: !Ref EnvironmentName
 
-  # 4. Lambda Function URL (Endpoint HTTPS Publico)
+  # 3. Lambda Function URL (Endpoint HTTPS Gratuito — Sem ALB)
   StudyReviewerFunctionUrl:
     Type: AWS::Lambda::Url
     Properties:
       TargetFunctionArn: !GetAtt StudyReviewerFunction.Arn
-      AuthType: !Ref FunctionUrlAuthType
+      AuthType: NONE
       Cors:
         AllowOrigins:
           - '*'
@@ -170,10 +118,9 @@ Resources:
           - X-Requested-With
         AllowCredentials: false
 
-  # 5. Permissao Publica para Invocacao da Function URL
+  # 4. Permissao Publica para Invocacao da Function URL
   StudyReviewerFunctionUrlPermission:
     Type: AWS::Lambda::Permission
-    Condition: IsPublicUrlAuth
     DependsOn: StudyReviewerFunctionUrl
     Properties:
       FunctionName: !Ref StudyReviewerFunction
@@ -181,10 +128,9 @@ Resources:
       Action: lambda:InvokeFunctionUrl
       Principal: '*'
 
-  # 6. Permissao Publica Global para Invocacao da Funcao Lambda
+  # 5. Permissao Publica Global para Invocacao da Funcao Lambda
   StudyReviewerFunctionPublicInvokePermission:
     Type: AWS::Lambda::Permission
-    Condition: IsPublicUrlAuth
     Properties:
       FunctionName: !Ref StudyReviewerFunction
       Action: lambda:InvokeFunction
@@ -192,9 +138,5 @@ Resources:
 
 Outputs:
   ProductionUrl:
-    Description: 'URL Publica HTTPS do Study Reviewer'
+    Description: 'URL HTTPS do Study Reviewer na AWS Lambda (R$ 0,00 Always Free)'
     Value: !GetAtt StudyReviewerFunctionUrl.FunctionUrl
-
-  MediaBucketName:
-    Description: 'Nome do bucket S3 provisionado para midias de flashcards'
-    Value: !Ref MediaBucket

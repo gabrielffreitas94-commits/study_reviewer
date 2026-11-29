@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -379,5 +380,22 @@ class ReviewAuditLogModel(Base):
     student_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_undone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     logged_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class MediaObjectModel(Base):
+    """Tabela de Objetos Binários de Mídia de Flashcards (PostgreSQL/SQLite Always Free)."""
+
+    __tablename__ = "media_objects"
+
+    key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    owner_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

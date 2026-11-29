@@ -60,6 +60,7 @@ def test_pyproject_enforces_strict_100_percent_coverage() -> None:
     """Assegura que a meta estrita de 100% de cobertura permaneça ativa em pyproject.toml."""
     pyproject = (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8")
     assert "fail_under = 100" in pyproject
-    assert "boto3" in pyproject
+    assert "boto3" not in pyproject
+    assert "sqlalchemy" in pyproject
     assert "mangum" in pyproject
     assert "zstandard" in pyproject
