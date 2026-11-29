@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+
+{% block title %}Baralhos &amp; Flashcards — Study Reviewer{% endblock %}
+
+{% macro render_deck_row(deck) %}
+<div class="deck-row border-b border-[#785a28]/30 last:border-b-0 hover:bg-[#1c1612]/70 transition-colors" data-deck-id="{{ deck.id }}" data-parent-id="{{ deck.parent_id or '' }}">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3.5 px-4" style="padding-left: {{ 16 + deck.depth * 24 }}px;">
+        <div class="flex items-center space-x-2.5 min-w-0">
+            {% if deck.children %}
+            <button type="button" onclick="toggleDeckBranch('{{ deck.id }}', this)" class="w-6 h-6 flex items-center justify-center rounded bg-[#251c14] border border-[#785a28]/60 text-[#f0c869] text-xs hover:border-[#f0c869]" aria-label="Expandir ou recolher sub-baralhos">
+                ▾
+            </button>
+            {% else %}
+            <span class="w-6 h-6 flex items-center justify-center text-[#785a28] text-xs" aria-hidden="true">◆</span>
+            {% endif %}
+            <div class="min-w-0">
+                <a href="/flashcards/decks/{{ deck.id }}/study" class="font-cinzel font-bold text-sm sm:text-base text-[#f5ebd6] hover:text-[#f0c869] transition-colors truncate block" title="{{ deck.full_name }}">
+                    {{ deck.name }}
+                </a>
+                <span class="text-[11px] font-tome text-[#a39276]">
+                    {{ deck.total_cards }} cartões • Retenção alvo {{ (deck.desired_retention * 100) | round(0) | int }}%
+                    {% if deck.suspended_count %} • {{ deck.suspended_count }} suspensos{% endif %}
+                </span>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+            <!-- Contadores Clássicos Anki: Novos (Azul), Aprendendo (Laranja), Revisar (Verde) -->
+            <div class="flex items-center space-x-2 font-mono text-xs font-bold">
+                <span class="px-2 py-0.5 rounded bg-sky-950/60 border border-sky-700/60 text-sky-300" title="Cartões Novos disponíveis hoje">
+                    {{ deck.new_count }} Novos
+                </span>
+                <span class="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300" title="Cartões em Aprendizagem / Reaprendizagem">
+                    {{ deck.learning_count }} Aprend.
+                </span>
+                <span class="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/60 text-emerald-300" title="Revisões FSRS vencidas hoje">
+                    {{ deck.review_count }} Revisar
+                </span>
+            </div>
+
+            <div class="flex items-center space-x-1.5">
+                <a href="/flashcards/decks/{{ deck.id }}/study" class="rpg-btn-gold text-xs px-3 py-1.5">
+                    Estudar
+                </a>
+                <a href="/flashcards/decks/{{ deck.id }}/cards" class="px-2.5 py-1.5 rounded-lg text-xs font-cinzel text-[#f5ebd6] bg-[#1c1612] border border-[#785a28]/60 hover:border-[#c89b3c] transition-colors" title="Navegador de Cartões">
+                    Cartões
+                </a>
+                <a href="/flashcards/new?deck_id={{ deck.id }}" class="px-2.5 py-1.5 rounded-lg text-xs font-cinzel text-[#f0c869] bg-[#1c1612] border border-[#785a28]/60 hover:border-[#f0c869] transition-colors" title="Adicionar cartão neste baralho">
+                    + Card
+                </a>
+                <button
+                    type="button"
+                    onclick="openDeckConfigModal('{{ deck.id }}', '{{ deck.name | e }}', {{ deck.new_cards_per_day }}, {{ deck.max_reviews_per_day }}, {{ deck.desired_retention }}, '{{ deck.learning_steps | e }}', '{{ deck.relearning_steps | e }}')"
+                    class="px-2 py-1.5 rounded-lg text-xs text-[#a39276] hover:text-[#f0c869] bg-[#1c1612] border border-[#785a28]/40"
+                    title="Configurar Limites e FSRS"
+                >
+                    ⚙️
+                </button>
+                <button
+                    type="button"
+                    onclick="deleteDeckFromHub('{{ deck.id }}', '{{ deck.name | e }}')"
+                    class="px-2 py-1.5 rounded-lg text-xs text-[#a39276] hover:text-rose-400 bg-[#1c1612] border border-[#785a28]/40"
+                    title="Excluir Baralho"
+                >
+                    🗑️
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% for child in deck.children %}
+    {{ render_deck_row(child) }}
+{% endfor %}
+{% endmacro %}
+
+{% block content %}
+<div class="max-w-6xl mx-auto w-full space-y-6">
+    <!-- Cabeçalho Dark RPG -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-[#785a28]/60 pb-5">
+        <div>
+            <div class="flex items-center space-x-3">
+                <span class="text-3xl" aria-hidden="true">🃏</span>
+                <h1 class="text-2xl sm:text-3xl font-extrabold text-[#f0c869] font-cinzel tracking-wider">
+                    Baralhos &amp; Flashcards (Anki FSRS-4.5)
+                </h1>
+            </div>
+            <p class="mt-1.5 text-sm sm:text-base text-[#a39276] font-tome">
+                Organize baralhos hierárquicos (<code class="text-[#c89b3c]">Pai::Filho</code>), importe pacotes <code class="text-[#c89b3c]">.apkg</code> e estude com agendamento FSRS-4.5.
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5">
+            <a href="/flashcards/new?tab=apkg" class="rpg-btn-bronze text-xs px-3.5 py-2">
+                📥 Importar .apkg
+            </a>
+            <a href="/flashcards/new" class="rpg-btn-bronze text-xs px-3.5 py-2 border-[#c89b3c]/70 text-[#f0c869]">
+                ✨ Novo Cartão / Lote
+            </a>
+            <button type="button" onclick="document.getElementById('modal-new-deck').classList.remove('hidden')" class="rpg-btn-gold text-xs px-4 py-2">
+                + Novo Baralho
+            </button>
+        </div>
+    </div>
+
+    <!-- Resumo Diário FSRS -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="rpg-panel p-4 flex items-center justify-between">
+            <span class="text-xs font-cinzel uppercase text-[#a39276]">Novos Hoje</span>
+            <span class="text-xl font-bold font-mono text-sky-400">{{ totals.new }}</span>
+        </div>
+        <div class="rpg-panel p-4 flex items-center justify-between">
+            <span class="text-xs font-cinzel uppercase text-[#a39276]">Aprendendo</span>
+            <span class="text-xl font-bold font-mono text-amber-400">{{ totals.learning }}</span>
+        </div>
+        <div class="rpg-panel p-4 flex items-center justify-between">
+            <span class="text-xs font-cinzel uppercase text-[#a39276]">Para Revisar</span>
+            <span class="text-xl font-bold font-mono text-emerald-400">{{ totals.review }}</span>
+        </div>
+        <div class="rpg-panel p-4 flex items-center justify-between">
+            <span class="text-xs font-cinzel uppercase text-[#a39276]">Acervo Total</span>
+            <span class="text-xl font-bold font-mono text-[#f0c869]">{{ totals.total_cards }}</span>
+        </div>
+    </div>
+
+    <!-- Lista Hierárquica de Baralhos -->
+    {% if deck_tree %}
+    <div class="rpg-panel overflow-hidden">
+        <div class="px-4 py-3 bg-[#1c1612] border-b border-[#785a28]/60 flex items-center justify-between">
+            <span class="text-xs font-cinzel font-bold uppercase tracking-wider text-[#f0c869]">
+                Hierarquia de Baralhos
+            </span>
+            <span class="text-[11px] font-mono text-[#a39276]">FSRS-4.5 • Passos 1m / 10m</span>
+        </div>
+        <div class="divide-y divide-[#785a28]/20">
+            {% for root in deck_tree %}
+                {{ render_deck_row(root) }}
+            {% endfor %}
+        </div>
+    </div>
+    {% else %}
+    <div class="rpg-panel text-center py-14 px-6">
+        <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#251c14] border border-[#785a28] flex items-center justify-center text-3xl">
+            🃏
+        </div>
+        <h2 class="text-xl font-bold font-cinzel text-[#f0c869]">Nenhum Baralho Criado Ainda</h2>
+        <p class="mt-2 text-sm text-[#a39276] font-tome max-w-lg mx-auto">
+            Crie seu primeiro baralho (ex.: <code class="text-[#c89b3c]">Inglês::Vocabulário</code>) ou importe diretamente um pacote <code class="text-[#c89b3c]">.apkg</code> exportado do Anki.
+        </p>
+        <div class="mt-6 flex flex-wrap justify-center gap-3">
+            <button type="button" onclick="document.getElementById('modal-new-deck').classList.remove('hidden')" class="rpg-btn-gold text-sm px-5 py-2.5">
+                + Criar Primeiro Baralho
+            </button>
+            <a href="/flashcards/new?tab=apkg" class="rpg-btn-bronze text-sm px-5 py-2.5">
+                📥 Importar Pacote .apkg
+            </a>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Modal: Criar Novo Baralho -->
+<div id="modal-new-deck" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div class="rpg-panel w-full max-w-lg p-6 space-y-4">
+        <div class="flex items-center justify-between border-b border-[#785a28]/50 pb-3">
+            <h3 class="text-lg font-bold font-cinzel text-[#f0c869]">Novo Baralho Anki</h3>
+            <button type="button" onclick="document.getElementById('modal-new-deck').classList.add('hidden')" class="text-[#a39276] hover:text-white">✕</button>
+        </div>
+        <form action="/flashcards/decks" method="POST" class="space-y-4">
+            <div>
+                <label for="new-deck-name" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Nome ou Caminho (Pai::Filho)</label>
+                <input id="new-deck-name" name="name" type="text" required maxlength="255" placeholder="Ex: Medicina::Cardiologia" class="w-full px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none">
+            </div>
+            <div>
+                <label for="new-deck-parent" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Baralho Pai (Opcional)</label>
+                <select id="new-deck-parent" name="parent_id" class="w-full px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none">
+                    <option value="">-- Baralho Raiz --</option>
+                    {% for d in flat_decks %}
+                    <option value="{{ d.id }}">{{ d.full_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div>
+                    <label for="new-deck-new-limit" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Novos/dia</label>
+                    <input id="new-deck-new-limit" name="new_cards_per_day" type="number" min="0" max="9999" value="20" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+                <div>
+                    <label for="new-deck-rev-limit" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Revisões/dia</label>
+                    <input id="new-deck-rev-limit" name="max_reviews_per_day" type="number" min="0" max="9999" value="200" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+                <div>
+                    <label for="new-deck-ret" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Retenção (0.70-0.99)</label>
+                    <input id="new-deck-ret" name="desired_retention" type="number" step="0.01" min="0.70" max="0.99" value="0.90" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+            </div>
+            <div class="flex justify-end space-x-2 pt-2">
+                <button type="button" onclick="document.getElementById('modal-new-deck').classList.add('hidden')" class="rpg-btn-bronze text-xs px-4 py-2">Cancelar</button>
+                <button type="submit" class="rpg-btn-gold text-xs px-5 py-2">Criar Baralho</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Configurar Baralho FSRS -->
+<div id="modal-config-deck" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div class="rpg-panel w-full max-w-lg p-6 space-y-4">
+        <div class="flex items-center justify-between border-b border-[#785a28]/50 pb-3">
+            <h3 class="text-lg font-bold font-cinzel text-[#f0c869]">Configurar Baralho (FSRS-4.5)</h3>
+            <button type="button" onclick="document.getElementById('modal-config-deck').classList.add('hidden')" class="text-[#a39276] hover:text-white">✕</button>
+        </div>
+        <form id="form-config-deck" onsubmit="saveDeckConfig(event)" class="space-y-4">
+            <input type="hidden" id="cfg-deck-id">
+            <div>
+                <label for="cfg-deck-name" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Nome do Baralho</label>
+                <input id="cfg-deck-name" type="text" required maxlength="120" class="w-full px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div>
+                    <label for="cfg-new-limit" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Novos/dia</label>
+                    <input id="cfg-new-limit" type="number" min="0" max="9999" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+                <div>
+                    <label for="cfg-rev-limit" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Revisões/dia</label>
+                    <input id="cfg-rev-limit" type="number" min="0" max="9999" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+                <div>
+                    <label for="cfg-ret" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Retenção Alvo</label>
+                    <input id="cfg-ret" type="number" step="0.01" min="0.70" max="0.99" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label for="cfg-learn-steps" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Passos Aprendizagem (min)</label>
+                    <input id="cfg-learn-steps" type="text" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+                <div>
+                    <label for="cfg-relearn-steps" class="block text-[11px] font-cinzel text-[#a39276] uppercase mb-1">Passos Reaprendizagem (min)</label>
+                    <input id="cfg-relearn-steps" type="text" class="w-full px-2.5 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                </div>
+            </div>
+            <div class="flex justify-end space-x-2 pt-2">
+                <button type="button" onclick="document.getElementById('modal-config-deck').classList.add('hidden')" class="rpg-btn-bronze text-xs px-4 py-2">Cancelar</button>
+                <button type="submit" class="rpg-btn-gold text-xs px-5 py-2">Salvar Alterações</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script src="/static/js/flashcards_studio.js"></script>
+{% endblock %}

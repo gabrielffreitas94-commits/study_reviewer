@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+
+{% block title %}Criar &amp; Importar Flashcards — Study Reviewer{% endblock %}
+
+{% block content %}
+<div class="max-w-5xl mx-auto w-full space-y-6">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#785a28]/60 pb-5">
+        <div>
+            <a href="/flashcards" class="text-xs font-cinzel text-[#c89b3c] hover:text-[#f0c869]">← Voltar para Baralhos</a>
+            <h1 class="mt-1 text-2xl sm:text-3xl font-extrabold text-[#f0c869] font-cinzel">
+                Forja de Flashcards &amp; Importação Anki
+            </h1>
+        </div>
+        <div class="inline-flex bg-[#0c0908] p-1 rounded-xl border border-[#785a28]/70 text-xs font-cinzel">
+            <button type="button" id="studio-tab-btn-single" onclick="switchStudioTab('single')" class="px-3 py-1.5 rounded-lg font-bold transition-colors {% if active_studio_tab == 'single' %}bg-[#c89b3c] text-[#0c0908]{% else %}text-[#a39276] hover:text-[#f0c869]{% endif %}">
+                🃏 Cartão Único
+            </button>
+            <button type="button" id="studio-tab-btn-batch" onclick="switchStudioTab('batch')" class="px-3 py-1.5 rounded-lg font-bold transition-colors {% if active_studio_tab == 'batch' %}bg-[#c89b3c] text-[#0c0908]{% else %}text-[#a39276] hover:text-[#f0c869]{% endif %}">
+                📋 Lote CSV/TSV
+            </button>
+            <button type="button" id="studio-tab-btn-apkg" onclick="switchStudioTab('apkg')" class="px-3 py-1.5 rounded-lg font-bold transition-colors {% if active_studio_tab == 'apkg' %}bg-[#c89b3c] text-[#0c0908]{% else %}text-[#a39276] hover:text-[#f0c869]{% endif %}">
+                📦 Pacote .apkg
+            </button>
+        </div>
+    </div>
+
+    {% if not flat_decks %}
+    <div class="rpg-panel p-5 border-[#c89b3c] bg-[#1c1612] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <p class="text-sm font-tome text-[#f5ebd6]">
+            Para cartões únicos ou CSV, crie um baralho antes (ou importe diretamente um pacote <code class="text-[#f0c869]">.apkg</code> que cria baralhos automaticamente).
+        </p>
+        <a href="/flashcards" class="rpg-btn-gold text-xs px-4 py-2 shrink-0">+ Criar Baralho</a>
+    </div>
+    {% endif %}
+
+    <!-- Feedback Global do Estúdio -->
+    <div id="studio-feedback" class="hidden rpg-panel p-4 text-sm font-cinzel"></div>
+
+    <!-- ABA 1: CARTÃO ÚNICO MULTIMÍDIA -->
+    <section id="studio-panel-single" class="rpg-panel p-6 space-y-6 {% if active_studio_tab != 'single' %}hidden{% endif %}">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+                <label for="card-deck-select" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Baralho de Destino</label>
+                <select id="card-deck-select" class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none">
+                    {% for d in flat_decks %}
+                    <option value="{{ d.id }}" {% if selected_deck_id == d.id|string %}selected{% endif %}>{{ d.full_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="card-tags-input" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Tags (separadas por espaço ou vírgula)</label>
+                <input id="card-tags-input" type="text" placeholder="ex: gramatica verbo-irregular" class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none">
+            </div>
+        </div>
+
+        <!-- FRENTE -->
+        <div class="space-y-2 border border-[#785a28]/50 rounded-xl p-4 bg-[#14100d]">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="card-front-text" class="text-xs font-cinzel font-bold text-[#f0c869] uppercase tracking-wider">Frente (Pergunta • Aceita Ctrl+V para colar imagem)</label>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="cursor-pointer px-2.5 py-1 rounded bg-[#251c14] border border-[#785a28] text-xs font-cinzel text-[#f5ebd6] hover:border-[#f0c869]">
+                        🖼️ + Imagem
+                        <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="handleMediaFileSelect(event, 'front', 'image')">
+                    </label>
+                    <label class="cursor-pointer px-2.5 py-1 rounded bg-[#251c14] border border-[#785a28] text-xs font-cinzel text-[#f5ebd6] hover:border-[#f0c869]">
+                        🎵 + Áudio
+                        <input type="file" accept="audio/mpeg,audio/mp3,audio/ogg,audio/wav,audio/webm,audio/mp4,audio/aac" class="hidden" onchange="handleMediaFileSelect(event, 'front', 'audio')">
+                    </label>
+                    <button type="button" id="btn-record-front" onclick="toggleAudioRecording('front')" class="px-2.5 py-1 rounded bg-rose-950/60 border border-rose-700 text-xs font-cinzel text-rose-200 hover:bg-rose-900">
+                        🎙️ Gravar Voz
+                    </button>
+                </div>
+            </div>
+            <textarea id="card-front-text" rows="4" placeholder="Digite a frente em Markdown / LaTeX ou cole uma captura de tela (Ctrl+V)..." class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28]/80 text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none"></textarea>
+            <div id="media-tray-front" class="flex flex-wrap gap-3 pt-1"></div>
+        </div>
+
+        <!-- VERSO -->
+        <div class="space-y-2 border border-[#785a28]/50 rounded-xl p-4 bg-[#14100d]">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="card-back-text" class="text-xs font-cinzel font-bold text-[#f0c869] uppercase tracking-wider">Verso (Resposta • Aceita Ctrl+V para colar imagem)</label>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="cursor-pointer px-2.5 py-1 rounded bg-[#251c14] border border-[#785a28] text-xs font-cinzel text-[#f5ebd6] hover:border-[#f0c869]">
+                        🖼️ + Imagem
+                        <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="handleMediaFileSelect(event, 'back', 'image')">
+                    </label>
+                    <label class="cursor-pointer px-2.5 py-1 rounded bg-[#251c14] border border-[#785a28] text-xs font-cinzel text-[#f5ebd6] hover:border-[#f0c869]">
+                        🎵 + Áudio
+                        <input type="file" accept="audio/mpeg,audio/mp3,audio/ogg,audio/wav,audio/webm,audio/mp4,audio/aac" class="hidden" onchange="handleMediaFileSelect(event, 'back', 'audio')">
+                    </label>
+                    <button type="button" id="btn-record-back" onclick="toggleAudioRecording('back')" class="px-2.5 py-1 rounded bg-rose-950/60 border border-rose-700 text-xs font-cinzel text-rose-200 hover:bg-rose-900">
+                        🎙️ Gravar Voz
+                    </button>
+                </div>
+            </div>
+            <textarea id="card-back-text" rows="4" placeholder="Digite a resposta ou tradução no verso..." class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28]/80 text-sm text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none"></textarea>
+            <div id="media-tray-back" class="flex flex-wrap gap-3 pt-1"></div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
+            <label class="inline-flex items-center space-x-2 text-xs font-cinzel text-[#a39276] cursor-pointer">
+                <input id="card-autoplay" type="checkbox" checked class="rounded border-[#785a28] bg-[#0c0908] text-[#c89b3c]">
+                <span>Reproduzir áudio automaticamente ao estudar este cartão</span>
+            </label>
+            <button type="button" id="btn-save-flashcard" onclick="submitSingleFlashcard()" class="rpg-btn-gold text-sm px-6 py-2.5">
+                ✨ Salvar Flashcard
+            </button>
+        </div>
+    </section>
+
+    <!-- ABA 2: LOTE CSV / TSV -->
+    <section id="studio-panel-batch" class="rpg-panel p-6 space-y-5 {% if active_studio_tab != 'batch' %}hidden{% endif %}">
+        <div>
+            <label for="batch-deck-select" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Baralho de Destino</label>
+            <select id="batch-deck-select" class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                {% for d in flat_decks %}
+                <option value="{{ d.id }}" {% if selected_deck_id == d.id|string %}selected{% endif %}>{{ d.full_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label for="batch-csv-text" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">
+                Linhas CSV, TSV (Anki .txt) ou ponto-e-vírgula (<code class="text-[#c89b3c]">Frente;Verso;Tags</code>)
+            </label>
+            <textarea id="batch-csv-text" rows="10" placeholder="What is FSRS?;Algoritmo de repetição espaçada moderno;srs anki&#10;Bonjour;Bom dia;frances saudacao" class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm font-mono text-[#f5ebd6] focus:border-[#f0c869] focus:outline-none"></textarea>
+        </div>
+        <div class="flex justify-end">
+            <button type="button" onclick="submitBatchFlashcards()" class="rpg-btn-gold text-sm px-6 py-2.5">
+                📥 Importar Lote de Cartões
+            </button>
+        </div>
+    </section>
+
+    <!-- ABA 3: IMPORTAR PACOTE ANKI .APKG -->
+    <section id="studio-panel-apkg" class="rpg-panel p-6 space-y-5 {% if active_studio_tab != 'apkg' %}hidden{% endif %}">
+        <p class="text-sm font-tome text-[#a39276]">
+            Importe pacotes <code class="text-[#f0c869]">.apkg</code> exportados do Anki Desktop ou AnkiDroid (incluindo formato moderno compactado zstd <code class="text-[#c89b3c]">collection.anki21b</code>, sub-baralhos, imagens e áudios).
+        </p>
+        <div>
+            <label for="apkg-parent-select" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-1">Importar dentro de um Baralho Pai (Opcional)</label>
+            <select id="apkg-parent-select" class="w-full px-3 py-2.5 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                <option value="">-- Manter na raiz da conta --</option>
+                {% for d in flat_decks %}
+                <option value="{{ d.id }}" {% if selected_deck_id == d.id|string %}selected{% endif %}>{{ d.full_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label for="apkg-file-input" class="block text-xs font-cinzel font-bold text-[#a39276] uppercase mb-2">Arquivo .apkg (máx. 100 MB)</label>
+            <input id="apkg-file-input" type="file" accept=".apkg" class="w-full text-sm text-[#f5ebd6] file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border file:border-[#785a28] file:bg-[#251c14] file:text-[#f0c869] file:font-cinzel file:text-xs">
+        </div>
+        <div class="flex justify-end">
+            <button type="button" id="btn-import-apkg" onclick="submitApkgImport()" class="rpg-btn-gold text-sm px-6 py-2.5">
+                📦 Importar Pacote .apkg
+            </button>
+        </div>
+    </section>
+</div>
+
+<script src="/static/js/flashcards_studio.js"></script>
+{% endblock %}

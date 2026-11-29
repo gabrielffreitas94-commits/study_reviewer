@@ -1,27 +1,22 @@
-<!-- Estado de Onboarding: Catálogo sem perguntas cadastradas -->
-<div id="onboarding-card" class="rpg-panel border border-[#785a28]/60 bg-[#14100d] text-[#f5ebd6] p-8 sm:p-12 text-center max-w-lg mx-auto shadow-2xl">
-    <div class="w-16 h-16 bg-[#1c1612] border border-[#785a28] text-[#f0c869] rounded-full flex items-center justify-center mx-auto mb-5 text-2xl font-bold font-cinzel shadow-inner" aria-hidden="true">
-        ⚔️
-    </div>
-    <h2 class="text-xl sm:text-2xl font-bold font-cinzel text-[#f0c869] tracking-wider mb-2">
-        Comece seu Estudo Ativo
-    </h2>
-    <p class="text-sm text-[#a39276] mb-6 font-tome text-base leading-relaxed">
-        Você ainda não possui provações ativas para hoje. Acesse o Códice de Habilidades, desbloqueie novos nós na Forja Ancestral e cadastre desafios conceituais no Grimório.
+<div class="rpg-panel text-center py-14 px-6 space-y-5">
+    <div class="text-4xl" aria-hidden="true">⚔️</div>
+    <h2 class="text-2xl font-extrabold text-[#f0c869] font-cinzel">Nenhuma Provação Aberta Cadastrada</h2>
+    <p class="text-sm sm:text-base text-[#a39276] font-tome max-w-md mx-auto">
+        Você ainda não possui provações abertas pendentes. Acesse o Códice de Habilidades para criar uma Árvore RPG e cadastrar desafios conceituais, ou estude seus Flashcards.
     </p>
-
-    <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
+    <div class="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
         <a href="/study-maps" class="rpg-btn-gold w-full sm:w-auto px-5 py-2.5 text-xs sm:text-sm flex items-center justify-center">
-            <span>Explorar Códice de Habilidades</span>
-            <span class="ml-1.5" aria-hidden="true">⚔️</span>
+            ⚔️ Ir para o Códice RPG
+        </a>
+        <a href="/flashcards" class="rpg-btn-bronze w-full sm:w-auto px-5 py-2.5 text-xs sm:text-sm flex items-center justify-center">
+            🃏 Ir para Flashcards
         </a>
     </div>
 </div>
 
-<!-- Out-of-band updates para ocultar o badge na navbar -->
-<span id="review-badge" hx-swap-oob="outerHTML" class="ml-1.5 hidden inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full">
-    0
+<span id="review-badge" hx-swap-oob="outerHTML" class="ml-1 hidden inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold leading-none text-white bg-[#e11d48] rounded-full">
+    {{ due_questions_count or 0 }}
 </span>
-<span id="review-badge-mobile" hx-swap-oob="outerHTML" class="absolute -top-1 -right-2 hidden inline-flex items-center justify-center px-1.5 py-0.2 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4">
-    0
+<span id="review-badge-mobile" hx-swap-oob="outerHTML" class="absolute -top-1 -right-2 hidden inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-[#e11d48] rounded-full min-w-[16px] h-4">
+    {{ due_questions_count or 0 }}
 </span>

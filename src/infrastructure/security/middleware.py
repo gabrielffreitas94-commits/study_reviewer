@@ -24,18 +24,18 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Controle de Referrer
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
-        # Restrição de APIs de hardware sensíveis
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        # Permite captura de áudio via microfone apenas na própria origem (gravação de flashcards)
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=()"
 
-        # Content Security Policy defensiva permitindo CDNs legítimos e scripts inline do HTMX
+        # CSP permitindo assets locais, blob URLs e S3 Presigned URLs
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self' https: data: 'unsafe-inline' 'unsafe-eval'; "
-            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
-            "https://cdn.tailwindcss.com; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
-            "https://cdn.jsdelivr.net https://unpkg.com https://cdn.tailwindcss.com; "
-            "connect-src 'self' https:; "
-            "img-src 'self' data: https:;"
+            "default-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+            "connect-src 'self' https://*.amazonaws.com; "
+            "img-src 'self' data: blob: https://*.amazonaws.com https://*.googleusercontent.com; "
+            "media-src 'self' data: blob: https://*.amazonaws.com; "
+            "font-src 'self' data:;"
         )
 
         return response

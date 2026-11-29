@@ -55,7 +55,7 @@ COPY entrypoint.sh /app/entrypoint.sh
 # Compila CSS estático do Tailwind em build time
 RUN tailwindcss -i /app/src/adapters/web/static/css/input.css -o /app/src/adapters/web/static/css/tailwind.css --minify
 
-RUN chmod +x /app/entrypoint.sh && chown -R appuser:appuser /app
+RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh && chown -R appuser:appuser /app
 
 # Executa sob usuário sem privilégios administrativos
 USER appuser

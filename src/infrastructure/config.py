@@ -25,19 +25,15 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = ""
 
-    # Google Gemini AI
-    GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.8-flash"
-
-    # Redis Cache & Efêmero
+    # Redis Cache & Efêmero (opcional)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Backend de Eventos de Estudo: 'postgres' ou 'dynamodb'
-    STUDY_EVENTS_BACKEND: str = "postgres"
-    DYNAMODB_TABLE_STUDY_EVENTS: str = "study_events"
-    AWS_REGION: str = "us-east-1"
-    DYNAMODB_ENDPOINT_URL: str | None = None
-    DYNAMODB_TTL_DAYS: int = 90
+    # Storage de Mídia (S3 em produção/staging ou local em dev/testes)
+    MEDIA_STORAGE_BACKEND: str = "local"
+    MEDIA_S3_BUCKET: str = ""
+    AWS_REGION: str = "sa-east-1"
+    AWS_REGION_APP: str = ""
+    LOCAL_MEDIA_DIR: str = ".local_media"
 
     # CORS Configuration
     CORS_ALLOWED_ORIGINS: list[str] = [
@@ -48,6 +44,11 @@ class Settings(BaseSettings):
         "http://10.0.2.2:8000",
     ]
     CORS_ALLOW_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$"
+
+    @property
+    def effective_aws_region(self) -> str:
+        """Retorna a região AWS configurada pela app ou pelo runtime Lambda."""
+        return self.AWS_REGION_APP or self.AWS_REGION
 
 
 settings = Settings()

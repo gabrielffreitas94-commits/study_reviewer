@@ -1,4 +1,4 @@
-name: CD — Deploy Serverless AWS (Always Free)
+name: CD — Deploy Serverless AWS
 
 on:
   workflow_dispatch:
@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   deploy-aws-serverless:
-    name: Deploy to AWS Lambda & DynamoDB (R$ 0,00)
+    name: Deploy to AWS Lambda & S3
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -81,12 +81,12 @@ jobs:
         run: |
           cat << EOF > /tmp/deploy_started_comment.md
           ### 🟡 Deploy iniciado para o ambiente: \`$TARGET_ENV\`
-          
+
           O merge foi concluído e o pipeline de deploy na AWS já está em andamento.
-          
+
           🔍 **Acompanhe a execução em tempo real:**
           👉 [Ver logs da execução no GitHub Actions]($RUN_URL)
-          
+
           ---
           *(Um novo comentário será adicionado quando a publicação for concluída)*
           EOF
@@ -98,6 +98,49 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+
+      - name: Discover Live AWS Topology
+        if: github.event.inputs.fetch_logs_only != 'true'
+        id: aws-topology
+        env:
+          ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+        run: |
+          echo "==> Listando funções Lambda em $AWS_REGION e us-east-1..."
+          aws lambda list-functions --region "$AWS_REGION" \
+            --query "Functions[].{Name:FunctionName,Pkg:PackageType,Runtime:Runtime,LastMod:LastModified}" \
+            --output table || true
+          aws lambda list-functions --region us-east-1 \
+            --query "Functions[].{Name:FunctionName,Pkg:PackageType,Runtime:Runtime,LastMod:LastModified}" \
+            --output table 2>/dev/null || true
+
+          FUNC_NAME="study-reviewer-$ENV_NAME"
+          PKG_TYPE=$(aws lambda get-function-configuration --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "PackageType" --output text 2>/dev/null || echo "NONE")
+          RUNTIME=$(aws lambda get-function-configuration --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "Runtime" --output text 2>/dev/null || echo "python3.13")
+          ARCH=$(aws lambda get-function-configuration --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "Architectures[0]" --output text 2>/dev/null || echo "x86_64")
+          LIVE_ROLE=$(aws lambda get-function-configuration --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "Role" --output text 2>/dev/null || echo "")
+          URL_AUTH=$(aws lambda get-function-url-config --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "AuthType" --output text 2>/dev/null || echo "NONE")
+          FUNC_URL=$(aws lambda get-function-url-config --function-name "$FUNC_NAME" --region "$AWS_REGION" \
+            --query "FunctionUrl" --output text 2>/dev/null || echo "")
+
+          if [ -z "$RUNTIME" ] || [ "$RUNTIME" = "None" ]; then RUNTIME="python3.13"; fi
+          if [ -z "$ARCH" ] || [ "$ARCH" = "None" ]; then ARCH="x86_64"; fi
+          if [ -z "$URL_AUTH" ] || [ "$URL_AUTH" = "None" ]; then URL_AUTH="NONE"; fi
+          if [ "$LIVE_ROLE" = "None" ]; then LIVE_ROLE=""; fi
+          if [ "$FUNC_URL" = "None" ]; then FUNC_URL=""; fi
+
+          echo "pkg_type=$PKG_TYPE" >> $GITHUB_OUTPUT
+          echo "runtime=$RUNTIME" >> $GITHUB_OUTPUT
+          echo "arch=$ARCH" >> $GITHUB_OUTPUT
+          echo "live_role=$LIVE_ROLE" >> $GITHUB_OUTPUT
+          echo "url_auth=$URL_AUTH" >> $GITHUB_OUTPUT
+          echo "func_url=$FUNC_URL" >> $GITHUB_OUTPUT
+          echo "==> Detectado para $FUNC_NAME: PackageType=$PKG_TYPE Runtime=$RUNTIME Arch=$ARCH UrlAuth=$URL_AUTH"
 
       - name: Install uv and Python
         if: github.event.inputs.fetch_logs_only != 'true'
@@ -128,191 +171,301 @@ jobs:
           fi
 
           if [ -z "$DATABASE_URL" ]; then
-            echo "::error::CRÍTICO: A variável DATABASE_URL não foi informada nos Secrets do repositório! Deploy abortado para evitar execução com schema desatualizado." >&2
+            echo "::error::CRÍTICO: A variável DATABASE_URL não foi informada nos Secrets do repositório!" >&2
             exit 1
           fi
 
-          echo "==> Executando 'uv run alembic upgrade head'..."
           uv run alembic upgrade head
-
-          echo "==> Validando status atual das migrações:"
           uv run alembic current
-          echo "✅ Todas as migrações aplicadas com sucesso no banco de dados!"
+          echo "✅ Migrações verificadas!"
+
+      - name: Resolve Deploy Environment Variables
+        if: github.event.inputs.fetch_logs_only != 'true'
+        id: resolved-env
+        env:
+          ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
+          FUNC_URL_RAW: ${{ steps.aws-topology.outputs.func_url }}
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PROD_SECRET_KEY: ${{ secrets.PROD_SECRET_KEY }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          PROD_GOOGLE_CLIENT_ID: ${{ secrets.PROD_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          PROD_GOOGLE_CLIENT_SECRET: ${{ secrets.PROD_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          PROD_GOOGLE_REDIRECT_URI: ${{ secrets.PROD_GOOGLE_REDIRECT_URI }}
+          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
+        run: |
+          if [ "$ENV_NAME" = "production" ] && [ -n "$PROD_DATABASE_URL" ]; then DB_URL="$PROD_DATABASE_URL"; else DB_URL="$DATABASE_URL"; fi
+          if [ "$ENV_NAME" = "production" ] && [ -n "$PROD_SECRET_KEY" ]; then SEC_KEY="$PROD_SECRET_KEY"; else SEC_KEY="$SECRET_KEY"; fi
+          if [ "$ENV_NAME" = "production" ] && [ -n "$PROD_GOOGLE_CLIENT_ID" ]; then G_CID="$PROD_GOOGLE_CLIENT_ID"; else G_CID="$GOOGLE_CLIENT_ID"; fi
+          if [ "$ENV_NAME" = "production" ] && [ -n "$PROD_GOOGLE_CLIENT_SECRET" ]; then G_CSEC="$PROD_GOOGLE_CLIENT_SECRET"; else G_CSEC="$GOOGLE_CLIENT_SECRET"; fi
+          if [ "$ENV_NAME" = "production" ]; then G_REDIR="$PROD_GOOGLE_REDIRECT_URI"; else G_REDIR="$GOOGLE_REDIRECT_URI"; fi
+
+          if [ -z "$G_REDIR" ] && [ -n "$FUNC_URL_RAW" ]; then
+            G_REDIR="${FUNC_URL_RAW%/}/auth/callback"
+          fi
+
+          {
+            echo "DB_URL=$DB_URL"
+            echo "SEC_KEY=$SEC_KEY"
+            echo "G_CID=$G_CID"
+            echo "G_CSEC=$G_CSEC"
+            echo "G_REDIR=$G_REDIR"
+          } >> $GITHUB_ENV
+
+      # ==================== MODO CONTAINER IMAGE (ECR + CLOUDFORMATION) ====================
 
       - name: Log in to Amazon ECR
-        if: github.event.inputs.fetch_logs_only != 'true'
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type != 'Zip'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Ensure ECR Repository Exists
-        if: github.event.inputs.fetch_logs_only != 'true'
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type != 'Zip'
         env:
           AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
         run: |
-          aws ecr describe-repositories --repository-names study-reviewer --region $AWS_REGION || \
-          aws ecr create-repository --repository-name study-reviewer --region $AWS_REGION
+          aws ecr describe-repositories --repository-names study-reviewer --region "$AWS_REGION" || \
+          aws ecr create-repository --repository-name study-reviewer --region "$AWS_REGION"
 
       - name: Ensure AWS Lambda Adapter Binary
-        if: github.event.inputs.fetch_logs_only != 'true'
-        run: |
-          echo "==> Garantindo binário do Lambda Adapter local..."
-          uv run python scripts/fetch_lambda_adapter.py
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type != 'Zip'
+        run: uv run python scripts/fetch_lambda_adapter.py
 
       - name: Build, Tag and Push Container Image to ECR
-        if: github.event.inputs.fetch_logs_only != 'true'
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type != 'Zip'
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           TARGET_ENV: ${{ steps.env-resolver.outputs.target_env }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          echo "==> Construindo imagem Dockerfile.lambda..."
           for i in 1 2 3; do
-            docker build -f Dockerfile.lambda -t $ECR_REGISTRY/study-reviewer:$TARGET_ENV . && break || {
-              echo "Tentativa $i falhou. Aguardando 5s antes de tentar novamente..."
-              sleep 5
-            }
+            docker build -f Dockerfile.lambda -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" . && break || sleep 5
           done
-
-          echo "==> Aplicando tag imutável do commit SHA ($COMMIT_SHA) para rollback..."
-          docker tag $ECR_REGISTRY/study-reviewer:$TARGET_ENV $ECR_REGISTRY/study-reviewer:$COMMIT_SHA
-
+          docker tag "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
+          docker push "$ECR_REGISTRY/study-reviewer:$TARGET_ENV"
+          docker push "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
           if [ "$TARGET_ENV" = "production" ]; then
-            docker tag $ECR_REGISTRY/study-reviewer:$TARGET_ENV $ECR_REGISTRY/study-reviewer:latest
+            docker tag "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" "$ECR_REGISTRY/study-reviewer:latest"
+            docker push "$ECR_REGISTRY/study-reviewer:latest"
           fi
 
-          echo "==> Enviando imagens para o Amazon ECR..."
-          docker push $ECR_REGISTRY/study-reviewer:$TARGET_ENV
-          docker push $ECR_REGISTRY/study-reviewer:$COMMIT_SHA
-          if [ "$TARGET_ENV" = "production" ]; then
-            docker push $ECR_REGISTRY/study-reviewer:latest
-          fi
-
-      - name: Deploy CloudFormation Stack (Lambda + Function URL + DynamoDB)
-        if: github.event.inputs.fetch_logs_only != 'true'
+      - name: Deploy CloudFormation Stack (Image Mode)
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type != 'Zip'
         env:
           ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+          URL_AUTH: ${{ steps.aws-topology.outputs.url_auth }}
+          LIVE_ROLE: ${{ steps.aws-topology.outputs.live_role }}
         run: |
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           ROLE_ARN="${{ secrets.LAMBDA_ROLE_ARN || '' }}"
+          if [ -z "$ROLE_ARN" ] && [ -n "$LIVE_ROLE" ]; then
+            ROLE_ARN="$LIVE_ROLE"
+          fi
 
-          # Se a stack estiver em qualquer estado de ROLLBACK, remove-a para recriação limpa
-          STACK_STATUS=$(aws cloudformation describe-stacks --stack-name study-reviewer-$ENV_NAME --region $AWS_REGION --query "Stacks[0].StackStatus" --output text 2>/dev/null || true)
-          echo "==> Status atual da stack study-reviewer-$ENV_NAME: $STACK_STATUS"
+          STACK_STATUS=$(aws cloudformation describe-stacks --stack-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION" \
+            --query "Stacks[0].StackStatus" --output text 2>/dev/null || true)
           if [ "$STACK_STATUS" = "ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "UPDATE_ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "UPDATE_ROLLBACK_FAILED" ]; then
-            echo "==> Stack study-reviewer-$ENV_NAME está em $STACK_STATUS. Deletando stack para recriação limpa..."
-            aws cloudformation delete-stack --stack-name study-reviewer-$ENV_NAME --region $AWS_REGION
-            aws cloudformation wait stack-delete-complete --stack-name study-reviewer-$ENV_NAME --region $AWS_REGION
-            echo "==> Stack anterior excluída com sucesso."
-            aws iam delete-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-name DynamoDBStudyEventsAccess 2>/dev/null || true
-            aws iam delete-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-name "DynamoDBAccess-$ENV_NAME" 2>/dev/null || true
-            aws iam detach-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" 2>/dev/null || true
-            aws iam delete-role --role-name "study-reviewer-lambda-role-$ENV_NAME" 2>/dev/null || true
+            aws cloudformation delete-stack --stack-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION"
+            aws cloudformation wait stack-delete-complete --stack-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION"
           fi
 
-          if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_DATABASE_URL }}" ]; then
-            DB_URL="${{ secrets.PROD_DATABASE_URL }}"
-          else
-            DB_URL="${{ secrets.DATABASE_URL }}"
-          fi
-
-          if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_SECRET_KEY }}" ]; then
-            SEC_KEY="${{ secrets.PROD_SECRET_KEY }}"
-          else
-            SEC_KEY="${{ secrets.SECRET_KEY }}"
-          fi
-
-          if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_REDIS_URL }}" ]; then
-            REDIS="${{ secrets.PROD_REDIS_URL }}"
-          else
-            REDIS="${{ secrets.REDIS_URL }}"
-          fi
-
-          if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_GOOGLE_CLIENT_ID }}" ]; then
-            G_CLIENT_ID="${{ secrets.PROD_GOOGLE_CLIENT_ID }}"
-          else
-            G_CLIENT_ID="${{ secrets.GOOGLE_CLIENT_ID }}"
-          fi
-
-          if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_GOOGLE_CLIENT_SECRET }}" ]; then
-            G_CLIENT_SECRET="${{ secrets.PROD_GOOGLE_CLIENT_SECRET }}"
-          else
-            G_CLIENT_SECRET="${{ secrets.GOOGLE_CLIENT_SECRET }}"
-          fi
-
-          if [ "$ENV_NAME" = "production" ]; then
-            G_REDIRECT_URI="${{ secrets.PROD_GOOGLE_REDIRECT_URI }}"
-          else
-            G_REDIRECT_URI="${{ secrets.GOOGLE_REDIRECT_URI }}"
-          fi
-
-          # Se G_REDIRECT_URI não foi definido explicitamente nos secrets, auto-detecta a URL da stack
-          if [ -z "$G_REDIRECT_URI" ]; then
-            EXISTING_STACK_URL=$(aws cloudformation describe-stacks \
-              --stack-name study-reviewer-$ENV_NAME \
-              --region $AWS_REGION \
-              --query "Stacks[0].Outputs[?OutputKey=='ProductionUrl'].OutputValue" \
-              --output text 2>/dev/null || true)
-            if [ -n "$EXISTING_STACK_URL" ] && [ "$EXISTING_STACK_URL" != "None" ]; then
-              EXISTING_STACK_URL="${EXISTING_STACK_URL%/}"
-              G_REDIRECT_URI="${EXISTING_STACK_URL}/auth/callback"
-              echo "==> G_REDIRECT_URI auto-detectado da stack CloudFormation: $G_REDIRECT_URI"
-            fi
-          fi
-
-          GEMINI_KEY="${{ secrets.PROD_GEMINI_API_KEY || secrets.GEMINI_API_KEY || '' }}"
-
-          echo "==> Executando CloudFormation deploy para stack: study-reviewer-$ENV_NAME..."
           if ! aws cloudformation deploy \
             --template-file infra/template.yaml \
-            --stack-name study-reviewer-$ENV_NAME \
+            --stack-name "study-reviewer-$ENV_NAME" \
             --capabilities CAPABILITY_NAMED_IAM \
             --parameter-overrides \
-                EnvironmentName=$ENV_NAME \
+                EnvironmentName="$ENV_NAME" \
                 DatabaseUrl="$DB_URL" \
-                RedisUrl="$REDIS" \
+                RedisUrl="" \
                 SecretKey="$SEC_KEY" \
-                GoogleClientId="$G_CLIENT_ID" \
-                GoogleClientSecret="$G_CLIENT_SECRET" \
-                GoogleRedirectUri="$G_REDIRECT_URI" \
+                GoogleClientId="$G_CID" \
+                GoogleClientSecret="$G_CSEC" \
+                GoogleRedirectUri="$G_REDIR" \
                 LambdaRoleArn="$ROLE_ARN" \
-                GeminiApiKey="$GEMINI_KEY" \
-                GeminiModel="gemini-3.8-flash" \
-            --region $AWS_REGION; then
-            echo "::error::Falha no CloudFormation deploy. Eventos recentes do stack:"
+                FunctionUrlAuthType="$URL_AUTH" \
+            --region "$AWS_REGION"; then
             aws cloudformation describe-stack-events \
-              --stack-name study-reviewer-$ENV_NAME \
-              --region $AWS_REGION \
+              --stack-name "study-reviewer-$ENV_NAME" \
+              --region "$AWS_REGION" \
               --query "StackEvents[?ResourceStatus=='CREATE_FAILED'||ResourceStatus=='UPDATE_FAILED'].[LogicalResourceId,ResourceStatusReason]" \
               --output table || true
             exit 1
           fi
 
-          echo "==> Atualizando código da função Lambda com o digest mais recente do ECR..."
+          if [ -n "$ROLE_ARN" ]; then
+            ROLE_NAME="${ROLE_ARN##*/}"
+            BUCKET_NAME="study-reviewer-media-${ACCOUNT_ID}-${ENV_NAME}"
+            cat << EOF > /tmp/s3_policy.json
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"],
+                "Resource": ["arn:aws:s3:::${BUCKET_NAME}", "arn:aws:s3:::${BUCKET_NAME}/*"]
+              }
+            ]
+          }
+          EOF
+            aws iam put-role-policy \
+              --role-name "$ROLE_NAME" \
+              --policy-name "S3MediaAccess-$ENV_NAME" \
+              --policy-document file:///tmp/s3_policy.json || true
+          fi
+
           aws lambda update-function-code \
-            --function-name study-reviewer-$ENV_NAME \
+            --function-name "study-reviewer-$ENV_NAME" \
             --image-uri "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/study-reviewer:${ENV_NAME}" \
-            --region $AWS_REGION
-          aws lambda wait function-updated \
-            --function-name study-reviewer-$ENV_NAME \
-            --region $AWS_REGION
+            --region "$AWS_REGION"
+          aws lambda wait function-updated --function-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION"
 
-          echo "==> Garantindo permissão pública para invocação da Function URL..."
-          aws lambda add-permission \
-            --function-name study-reviewer-$ENV_NAME \
-            --statement-id FunctionURLAllowPublicAccess \
-            --action lambda:InvokeFunctionUrl \
-            --principal "*" \
-            --function-url-auth-type NONE \
-            --region $AWS_REGION 2>/dev/null || true
+          if [ "$URL_AUTH" = "NONE" ]; then
+            aws lambda add-permission \
+              --function-name "study-reviewer-$ENV_NAME" \
+              --statement-id FunctionURLAllowPublicAccess \
+              --action lambda:InvokeFunctionUrl \
+              --principal "*" \
+              --function-url-auth-type NONE \
+              --region "$AWS_REGION" 2>/dev/null || true
+          fi
 
-          aws lambda add-permission \
-            --function-name study-reviewer-$ENV_NAME \
-            --statement-id FunctionPublicInvokeBroad \
-            --action lambda:InvokeFunction \
-            --principal "*" \
-            --region $AWS_REGION 2>/dev/null || true
+      # ==================== MODO ZIP PACKAGE (S3 MEDIA + IN-PLACE LAMBDA UPDATE) ====================
 
+      - name: Build and Deploy Zip Package In-Place (Zip Mode)
+        if: github.event.inputs.fetch_logs_only != 'true' && steps.aws-topology.outputs.pkg_type == 'Zip'
+        env:
+          ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+          LIVE_RUNTIME: ${{ steps.aws-topology.outputs.runtime }}
+          LIVE_ARCH: ${{ steps.aws-topology.outputs.arch }}
+          LIVE_ROLE: ${{ steps.aws-topology.outputs.live_role }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET_NAME="study-reviewer-media-${ACCOUNT_ID}-${ENV_NAME}"
+          FUNC_NAME="study-reviewer-$ENV_NAME"
+
+          echo "==> Garantindo bucket S3 privado: $BUCKET_NAME"
+          if ! aws s3api head-bucket --bucket "$BUCKET_NAME" --region "$AWS_REGION" 2>/dev/null; then
+            if [ "$AWS_REGION" = "us-east-1" ]; then
+              aws s3api create-bucket --bucket "$BUCKET_NAME" --region "$AWS_REGION"
+            else
+              aws s3api create-bucket --bucket "$BUCKET_NAME" --region "$AWS_REGION" \
+                --create-bucket-configuration "LocationConstraint=$AWS_REGION"
+            fi
+          fi
+          aws s3api put-public-access-block --bucket "$BUCKET_NAME" \
+            --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" \
+            --region "$AWS_REGION"
+          cat << 'EOF' > /tmp/s3_cors.json
+          {
+            "CORSRules": [
+              {
+                "AllowedHeaders": ["*"],
+                "AllowedMethods": ["GET", "PUT", "HEAD"],
+                "AllowedOrigins": ["*"],
+                "MaxAgeSeconds": 3600
+              }
+            ]
+          }
+          EOF
+          aws s3api put-bucket-cors --bucket "$BUCKET_NAME" --cors-configuration file:///tmp/s3_cors.json --region "$AWS_REGION"
+
+          if [ -n "$LIVE_ROLE" ]; then
+            ROLE_NAME="${LIVE_ROLE##*/}"
+            cat << EOF > /tmp/s3_policy.json
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"],
+                "Resource": ["arn:aws:s3:::${BUCKET_NAME}", "arn:aws:s3:::${BUCKET_NAME}/*"]
+              }
+            ]
+          }
+          EOF
+            aws iam put-role-policy \
+              --role-name "$ROLE_NAME" \
+              --policy-name "S3MediaAccess-$ENV_NAME" \
+              --policy-document file:///tmp/s3_policy.json
+          fi
+
+          echo "==> Compilando Tailwind CSS..."
+          if [ "$LIVE_ARCH" = "arm64" ]; then
+            TAILWIND_BIN="tailwindcss-linux-arm64"
+            PLATFORM_TAG="aarch64-unknown-linux-gnu"
+          else
+            TAILWIND_BIN="tailwindcss-linux-x64"
+            PLATFORM_TAG="x86_64-unknown-linux-gnu"
+          fi
+          curl -sLo /tmp/tailwindcss "https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.17/${TAILWIND_BIN}"
+          chmod +x /tmp/tailwindcss
+          /tmp/tailwindcss -i src/adapters/web/static/css/input.css -o src/adapters/web/static/css/tailwind.css --minify
+
+          PY_VER="${LIVE_RUNTIME#python}"
+          echo "==> Empacotando dependências para Python $PY_VER ($PLATFORM_TAG)..."
+          uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements.txt
+          grep -ivE '^(boto3|botocore|s3transfer|jmespath)([=<>!~]|$)' /tmp/requirements.txt > /tmp/requirements_filtered.txt || cp /tmp/requirements.txt /tmp/requirements_filtered.txt
+
+          rm -rf /tmp/lambda_build /tmp/deployment.zip
+          mkdir -p /tmp/lambda_build
+          uv pip install \
+            --target /tmp/lambda_build \
+            --python-platform "$PLATFORM_TAG" \
+            --python-version "$PY_VER" \
+            --only-binary :all: \
+            -r /tmp/requirements_filtered.txt
+
+          cp -r src /tmp/lambda_build/src
+          find /tmp/lambda_build -type d -name "__pycache__" -exec rm -rf {} + || true
+          (cd /tmp/lambda_build && zip -qr /tmp/deployment.zip .)
+          ls -lh /tmp/deployment.zip
+
+          DEPLOY_KEY="_deployments/${COMMIT_SHA}.zip"
+          aws s3 cp /tmp/deployment.zip "s3://${BUCKET_NAME}/${DEPLOY_KEY}" --region "$AWS_REGION"
+          aws lambda update-function-code \
+            --function-name "$FUNC_NAME" \
+            --s3-bucket "$BUCKET_NAME" \
+            --s3-key "$DEPLOY_KEY" \
+            --region "$AWS_REGION"
+          aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
+
+          export BUCKET_NAME AWS_REGION
+          python3 - << 'PY'
+          import json
+          import os
+
+          payload = {
+              "Variables": {
+                  "ENVIRONMENT": os.environ["ENV_NAME"],
+                  "DEBUG": "False",
+                  "APP_NAME": "Study Reviewer",
+                  "DATABASE_URL": os.environ["DB_URL"],
+                  "SECRET_KEY": os.environ["SEC_KEY"],
+                  "GOOGLE_CLIENT_ID": os.environ["G_CID"],
+                  "GOOGLE_CLIENT_SECRET": os.environ["G_CSEC"],
+                  "GOOGLE_REDIRECT_URI": os.environ["G_REDIR"],
+                  "MEDIA_STORAGE_BACKEND": "s3",
+                  "MEDIA_S3_BUCKET": os.environ["BUCKET_NAME"],
+                  "AWS_REGION_APP": os.environ["AWS_REGION"],
+              }
+          }
+          with open("/tmp/lambda_env.json", "w", encoding="utf-8") as fh:
+              json.dump(payload, fh)
+          PY
+
+          aws lambda update-function-configuration \
+            --function-name "$FUNC_NAME" \
+            --handler "src.main.handler" \
+            --timeout 30 \
+            --memory-size 512 \
+            --environment file:///tmp/lambda_env.json \
+            --region "$AWS_REGION"
+          aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
 
       - name: Output Public Production URL
         if: github.event.inputs.fetch_logs_only != 'true'
@@ -320,54 +473,76 @@ jobs:
         env:
           ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+          FALLBACK_URL: ${{ steps.aws-topology.outputs.func_url }}
         run: |
           PROD_URL=$(aws cloudformation describe-stacks \
-            --stack-name study-reviewer-$ENV_NAME \
-            --region $AWS_REGION \
+            --stack-name "study-reviewer-$ENV_NAME" \
+            --region "$AWS_REGION" \
             --query "Stacks[0].Outputs[?OutputKey=='ProductionUrl'].OutputValue" \
-            --output text)
+            --output text 2>/dev/null || echo "")
+          if [ -z "$PROD_URL" ] || [ "$PROD_URL" = "None" ]; then
+            PROD_URL="$FALLBACK_URL"
+          fi
           PROD_URL="${PROD_URL%/}"
           echo "production_url=$PROD_URL" >> $GITHUB_OUTPUT
           echo "production_url=$PROD_URL" >> $GITHUB_ENV
 
           echo "=========================================================="
           echo "🎉 DEPLOY CONCLUÍDO COM SUCESSO NA AWS ($ENV_NAME)!"
-          echo "URL Pública: $PROD_URL"
+          echo "URL Function: $PROD_URL"
           echo "=========================================================="
           echo "### 🚀 Deploy Realizado com Sucesso ($ENV_NAME)" >> $GITHUB_STEP_SUMMARY
           echo "- **Ambiente:** \`$ENV_NAME\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **URL Pública:** [$PROD_URL]($PROD_URL)" >> $GITHUB_STEP_SUMMARY
+          echo "- **URL Lambda:** \`$PROD_URL\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Commit SHA:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
 
       - name: Health Check & Smoke Test
         if: github.event.inputs.fetch_logs_only != 'true'
         env:
-          PROD_URL: ${{ steps.get-url.outputs.production_url }}
+          ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
         run: |
-          TARGET_URL="${PROD_URL%/}"
-          echo "=========================================================="
-          echo "==> Executando Health Check (Smoke Test) em: $TARGET_URL/health"
-          echo "=========================================================="
+          FUNC_NAME="study-reviewer-$ENV_NAME"
+          echo "==> Validando Lambda diretamente via aws lambda invoke (/health)..."
+          aws lambda invoke \
+            --function-name "$FUNC_NAME" \
+            --payload '{"version":"2.0","routeKey":"GET /health","rawPath":"/health","rawQueryString":"","headers":{"host":"localhost"},"requestContext":{"http":{"method":"GET","path":"/health","protocol":"HTTP/1.1","sourceIp":"127.0.0.1","userAgent":"smoke-test"}}}' \
+            --cli-binary-format raw-in-base64-out \
+            /tmp/lambda_health.json \
+            --region "$AWS_REGION"
+          cat /tmp/lambda_health.json
+          python3 - << 'PY'
+          import json
+          with open("/tmp/lambda_health.json", encoding="utf-8") as fh:
+              res = json.load(fh)
+          assert res.get("statusCode") == 200, f"Unexpected status: {res}"
+          body = json.loads(res.get("body", "{}"))
+          assert body.get("algorithm") == "FSRS-4.5", f"Unexpected body: {body}"
+          assert body.get("storage") == "postgresql", f"Unexpected storage: {body}"
+          print("✅ Smoke Test Lambda invoke 200 OK com FSRS-4.5 + postgresql!")
+          PY
 
-          SUCCESS=false
-          for i in {1..6}; do
-            echo "Tentativa $i/6: Testando $TARGET_URL/health..."
-            HTTP_CODE=$(curl -s -o /tmp/health_response.json -w "%{http_code}" "$TARGET_URL/health" || true)
-            if [ "$HTTP_CODE" = "200" ]; then
-              echo "✅ Health check respondeu HTTP 200 OK!"
-              cat /tmp/health_response.json
-              echo ""
-              SUCCESS=true
-              break
+          if [ "$ENV_NAME" = "production" ]; then
+            PUBLIC_URL="https://study-reviewer.gabriel-f-freitas94.workers.dev"
+            echo "==> Validando endpoint público Cloudflare Worker: $PUBLIC_URL/health"
+            SUCCESS=false
+            for i in {1..6}; do
+              HTTP_CODE=$(curl -s -o /tmp/worker_health.json -w "%{http_code}" "$PUBLIC_URL/health" || true)
+              if [ "$HTTP_CODE" = "200" ] && grep -q '"FSRS-4.5"' /tmp/worker_health.json; then
+                cat /tmp/worker_health.json
+                echo ""
+                echo "✅ Cloudflare Worker em produção atualizado com FSRS-4.5!"
+                SUCCESS=true
+                break
+              fi
+              echo "Tentativa $i/6 retornou HTTP $HTTP_CODE; aguardando 5s..."
+              sleep 5
+            done
+            if [ "$SUCCESS" != "true" ]; then
+              cat /tmp/worker_health.json 2>/dev/null || true
+              echo "::error::Endpoint público workers.dev ainda não retornou FSRS-4.5!" >&2
+              exit 1
             fi
-            echo "Aguardando inicialização do Lambda (HTTP $HTTP_CODE)... nova tentativa em 5s"
-            sleep 5
-          done
-
-          if [ "$SUCCESS" != "true" ]; then
-            echo "::error::Falha no Smoke Test após deploy! Endpoint retornou HTTP $HTTP_CODE" >&2
-            cat /tmp/health_response.json 2>/dev/null || true
-            exit 1
           fi
 
       - name: Comment Deployment Success on PR
@@ -382,9 +557,9 @@ jobs:
         run: |
           cat << EOF > /tmp/deploy_success_comment.md
           ### 🟢 Deploy finalizado com sucesso no ambiente: \`$TARGET_ENV\`! 🎉
-          
-          - 🌐 **URL da Aplicação:** [$PROD_URL]($PROD_URL)
-          - 🩺 **Health Check / Smoke Test:** HTTP 200 OK
+
+          - 🌐 **URL da Lambda:** \`$PROD_URL\`
+          - 🩺 **Health Check / Smoke Test:** HTTP 200 OK (FSRS-4.5 + PostgreSQL)
           - 📜 **Logs da Execução:** [Ver no GitHub Actions]($RUN_URL)
           - 🔖 **Commit:** \`${{ github.sha }}\`
           EOF
@@ -416,9 +591,9 @@ jobs:
         run: |
           cat << EOF > /tmp/deploy_failure_comment.md
           ### 🔴 Falha no Deploy para o ambiente: \`$TARGET_ENV\`
-          
+
           Ocorreu um erro durante a execução do pipeline de deploy.
-          
+
           ⚠️ **Verifique os logs detalhados para corrigir:**
           👉 [Ver logs de erro no GitHub Actions]($RUN_URL)
           EOF

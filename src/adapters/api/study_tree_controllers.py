@@ -1,4 +1,4 @@
-"""Controladores REST da Árvore de Estudos RPG e Grafo de Conhecimento (Camada 3 - Adaptadores)."""
+"""Controladores REST da Árvore de Estudos RPG & Grafo de Aprendizado (FSRS-4.5)."""
 
 from typing import Any
 from uuid import UUID
@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from src.adapters.persistence.repositories import (
+    SqlAlchemyDeckRepository,
     SqlAlchemyFlashcardRepository,
     SqlAlchemyKnowledgeSourceRepository,
-    SqlAlchemyNodeContentRepository,
     SqlAlchemyQuestionProgressRepository,
     SqlAlchemyQuestionRepository,
     SqlAlchemyReviewAuditRepository,
@@ -23,11 +23,15 @@ from src.application.dto.study_tree_dto import (
     CreateStudyMapDTO,
     CreateStudyNodeDTO,
     NodePositionDTO,
+    StudyEdgeDTO,
+    StudyNodeDTO,
     UpdateStudyEdgeDTO,
     UpdateStudyNodeDTO,
 )
+from src.application.use_cases.sample_study_map_use_case import (
+    CreateSampleMathStudyMapUseCase,
+)
 from src.application.use_cases.study_tree_use_cases import (
-    AttachContentToNodeUseCase,
     ConnectStudyNodesUseCase,
     CreateNodeMaterialUseCase,
     CreateNodeQuestionUseCase,
@@ -36,7 +40,6 @@ from src.application.use_cases.study_tree_use_cases import (
     DeleteNodeMaterialUseCase,
     DeleteNodeQuestionUseCase,
     DeleteStudyNodeUseCase,
-    DetachContentFromNodeUseCase,
     DisconnectStudyNodesUseCase,
     GetNodeStudyHubUseCase,
     GetStudyMapGraphUseCase,
@@ -51,7 +54,8 @@ from src.domain.exceptions import (
     CrossMapEdgeError,
     CyclicDependencyError,
     DomainValidationError,
-    EntityNotFoundError,
+    EmptyKnowledgeContentError,
+    KnowledgeSourceNotFoundError,
     QuestionNotFoundError,
     ResourceOwnershipError,
     SelfReferencingEdgeError,
@@ -59,16 +63,16 @@ from src.domain.exceptions import (
     StudyMapNotFoundError,
     StudyNodeNotFoundError,
 )
+from src.infrastructure.clock import system_clock
 from src.infrastructure.database import get_db
 from src.infrastructure.security.dependencies import get_current_user
 
 _study_tree_base_router = APIRouter()
 
 
-# --- Schemas de Entrada (Pydantic v2) ---
-
-
 class CreateStudyMapRequest(BaseModel):
+    """Payload para criar Mapa ou Sub-mapa RPG."""
+
     title: str = Field(..., min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     is_public: bool = Field(default=False)
@@ -76,6 +80,8 @@ class CreateStudyMapRequest(BaseModel):
 
 
 class CreateStudyNodeRequest(BaseModel):
+    """Payload para criar Nó de Estudo no Canvas."""
+
     title: str = Field(..., min_length=1, max_length=150)
     description: str | None = Field(default=None, max_length=2000)
     pos_x: float = Field(default=0.0)
@@ -84,169 +90,134 @@ class CreateStudyNodeRequest(BaseModel):
 
 
 class UpdateStudyNodeRequest(BaseModel):
+    """Payload parcial de edição de Nó."""
+
     title: str | None = Field(default=None, max_length=150)
     description: str | None = Field(default=None, max_length=2000)
     icon: str | None = Field(default=None, max_length=50)
 
 
 class UpdateNodeTheoryRequest(BaseModel):
-    theory_content: str = Field(default="", max_length=50000)
+    """Payload para salvar conteúdo Markdown do Tomo Teórico."""
+
+    theory_content: str = Field(default="", max_length=50_000)
 
 
 class CreateNodeQuestionRequest(BaseModel):
-    prompt: str = Field(default="", max_length=5000)
-    statement: str = Field(default="", max_length=5000)
-    expected_answer: str = Field(..., min_length=1, max_length=5000)
+    """Payload para adicionar Pergunta Aberta em um Nó."""
+
+    prompt: str = Field(default="", max_length=10_000)
+    statement: str = Field(default="", max_length=10_000)
+    expected_answer: str = Field(..., min_length=1, max_length=10_000)
 
 
 class BatchCreateNodeQuestionsRequest(BaseModel):
+    """Payload para criação em lote de Perguntas Abertas no Nó."""
+
     questions: list[CreateNodeQuestionRequest] = Field(..., min_length=1)
 
 
 class ReviewNodeQuestionRequest(BaseModel):
-    score: int = Field(default=100, ge=0, le=100)
+    """Payload FSRS-4.5 no Grimório do Nó (rating 1..4 ou label again/hard/good/easy)."""
+
+    rating: int | None = Field(default=None, ge=1, le=4)
     difficulty: str | None = Field(default=None, max_length=20)
     student_answer: str | None = Field(default=None)
-    ai_feedback: str | None = Field(default=None)
     evaluation_mode: str = Field(default="MANUAL", max_length=50)
 
 
 class CreateNodeMaterialRequest(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
-    raw_text: str = Field(default="", max_length=100000)
+    """Payload para criar material didático de apoio no Nó."""
+
+    title: str = Field(..., min_length=2, max_length=200)
+    raw_text: str = Field(default="", max_length=100_000)
     content_type: str = Field(default="TEXT", max_length=20)
 
 
 class NodePositionItem(BaseModel):
+    """Item individual de posicionamento no Canvas."""
+
     node_id: UUID
     pos_x: float
     pos_y: float
 
 
 class UpdatePositionsBatchRequest(BaseModel):
+    """Lista de coordenadas atualizadas dos nós."""
+
     positions: list[NodePositionItem] = Field(..., min_length=1)
 
 
 class ConnectNodesRequest(BaseModel):
+    """Payload para criação de aresta direcionada no DAG."""
+
     source_node_id: UUID
     target_node_id: UUID
     required_level: int = Field(default=1, ge=1, le=6)
 
 
 class UpdateStudyEdgeRequest(BaseModel):
+    """Payload para alterar nível mínimo da aresta."""
+
     required_level: int = Field(..., ge=1, le=6)
 
 
-class AttachContentRequest(BaseModel):
-    content_type: str = Field(..., max_length=50)
-    content_id: UUID
-
-
-# --- Serializadores Auxiliares ---
-
-
-def _serialize_node(node: Any) -> dict[str, Any]:
-    """Serializa dados de nó e suas estatísticas de estudo para JSON da API REST."""
+def _serialize_node(node: StudyNodeDTO) -> dict[str, Any]:
     return {
         "id": str(node.id),
         "map_id": str(node.map_id),
         "title": node.title,
         "description": node.description,
-        "pos_x": getattr(node, "pos_x", 0.0),
-        "pos_y": getattr(node, "pos_y", 0.0),
-        "icon": getattr(node, "icon", "brain"),
-        "effective_level": getattr(node, "effective_level", 0),
-        "is_unlocked": getattr(node, "is_unlocked", True),
-        "overdue_questions_count": getattr(node, "overdue_questions_count", 0),
-        "has_submap": getattr(node, "has_submap", False),
-        "materials_count": getattr(node, "materials_count", 0),
-        "questions_count": getattr(node, "questions_count", 0),
-        "flashcards_count": getattr(node, "flashcards_count", 0),
-        "theory_content": getattr(node, "theory_content", ""),
+        "pos_x": node.pos_x,
+        "pos_y": node.pos_y,
+        "icon": node.icon,
+        "effective_level": node.effective_level,
+        "is_unlocked": node.is_unlocked,
+        "overdue_questions_count": node.overdue_questions_count,
+        "has_submap": node.has_submap,
+        "materials_count": node.materials_count,
+        "questions_count": node.questions_count,
+        "theory_content": node.theory_content,
     }
 
 
-def _serialize_edge(edge: Any) -> dict[str, Any]:
-    """Serializa dados de aresta para JSON da API REST."""
+def _serialize_edge(edge: StudyEdgeDTO) -> dict[str, Any]:
     return {
         "id": str(edge.id),
         "map_id": str(edge.map_id),
         "source_node_id": str(edge.source_node_id),
         "target_node_id": str(edge.target_node_id),
-        "required_level": getattr(edge, "required_level", 1),
+        "required_level": edge.required_level,
     }
 
 
-# --- Endpoints RESTful ---
-
-
-@_study_tree_base_router.post("/study-maps/migrate-legacy")
-def migrate_legacy_taxonomy(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Migra matérias e tópicos legados do usuário para Mapas e Nós de Estudo RPG."""
-    from src.adapters.persistence.repositories import (
-        SqlAlchemySubjectRepository,
-        SqlAlchemyTopicRepository,
-    )
-    from src.application.use_cases.migrate_legacy_taxonomy_use_case import (
-        MigrateLegacyTaxonomyUseCase,
-    )
-
-    use_case = MigrateLegacyTaxonomyUseCase(
-        subject_repo=SqlAlchemySubjectRepository(db),
-        topic_repo=SqlAlchemyTopicRepository(db),
-        map_repo=SqlAlchemyStudyMapRepository(db),
-        node_repo=SqlAlchemyStudyNodeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
-        question_repo=SqlAlchemyQuestionRepository(db),
-        flashcard_repo=SqlAlchemyFlashcardRepository(db),
-        knowledge_source_repo=SqlAlchemyKnowledgeSourceRepository(db),
-    )
-    report = use_case.execute(user_id=current_user.id)
-    return {
-        "maps_created": report.maps_created,
-        "nodes_created": report.nodes_created,
-        "questions_linked": report.questions_linked,
-        "flashcards_linked": report.flashcards_linked,
-        "sources_linked": report.sources_linked,
-    }
-
-
-@_study_tree_base_router.post("/study-maps/sample-math", status_code=status.HTTP_201_CREATED)
+@_study_tree_base_router.post(
+    "/study-maps/sample-math",
+    status_code=status.HTTP_201_CREATED,
+)
 def create_sample_math_study_map(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria uma Árvore de Conhecimento demonstrativa completa
-    de Matemática Aplicada & Computacional.
-    """
-    from src.adapters.persistence.repositories import (
-        SqlAlchemySubjectRepository,
-        SqlAlchemyTopicRepository,
-    )
-    from src.application.use_cases.sample_study_map_use_case import (
-        CreateSampleMathStudyMapUseCase,
-    )
-
+    """Cria Árvore RPG e Baralho modelo de Matemática Aplicada."""
     use_case = CreateSampleMathStudyMapUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         edge_repo=SqlAlchemyStudyEdgeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
         source_repo=SqlAlchemyKnowledgeSourceRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
+        progress_repo=SqlAlchemyQuestionProgressRepository(db),
+        deck_repo=SqlAlchemyDeckRepository(db),
         flashcard_repo=SqlAlchemyFlashcardRepository(db),
-        subject_repo=SqlAlchemySubjectRepository(db),
-        topic_repo=SqlAlchemyTopicRepository(db),
+        clock_service=system_clock,
     )
     study_map = use_case.execute(user_id=current_user.id)
+    db.commit()
     return {
         "id": str(study_map.id),
         "title": study_map.title,
         "description": study_map.description,
-        "message": "Árvore de Matemática Aplicada gerada com sucesso!",
+        "message": "Árvore de Matemática Aplicada e baralho modelo gerados com sucesso!",
     }
 
 
@@ -256,8 +227,7 @@ def list_study_maps(
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """Lista todos os mapas de estudo pertencentes ao usuário autenticado."""
-    map_repo = SqlAlchemyStudyMapRepository(db)
-    maps = map_repo.list_by_owner(current_user.id)
+    maps = SqlAlchemyStudyMapRepository(db).list_by_owner(current_user.id)
     return [
         {
             "id": str(m.id),
@@ -280,28 +250,38 @@ def create_study_map(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria um novo mapa de estudo raiz ou sub-mapa."""
-    map_repo = SqlAlchemyStudyMapRepository(db)
-    node_repo = SqlAlchemyStudyNodeRepository(db)
-    use_case = CreateStudyMapUseCase(map_repo=map_repo, node_repo=node_repo)
-
-    dto = CreateStudyMapDTO(
-        title=payload.title,
-        description=payload.description,
-        is_public=payload.is_public,
-        parent_node_id=payload.parent_node_id,
+    """Cria novo mapa de estudos (ou sub-mapa vinculado a parent_node_id)."""
+    use_case = CreateStudyMapUseCase(
+        map_repo=SqlAlchemyStudyMapRepository(db),
+        node_repo=SqlAlchemyStudyNodeRepository(db),
     )
-    result = use_case.execute(owner_id=current_user.id, dto=dto)
-    return {
-        "id": str(result.id),
-        "owner_id": str(result.owner_id),
-        "title": result.title,
-        "description": result.description,
-        "is_public": result.is_public,
-        "parent_node_id": str(result.parent_node_id) if result.parent_node_id else None,
-        "created_at": result.created_at.isoformat(),
-        "updated_at": result.updated_at.isoformat(),
-    }
+    try:
+        dto = CreateStudyMapDTO(
+            title=payload.title,
+            description=payload.description,
+            is_public=payload.is_public,
+            parent_node_id=payload.parent_node_id,
+        )
+        saved = use_case.execute(owner_id=current_user.id, dto=dto)
+        db.commit()
+        return {
+            "id": str(saved.id),
+            "owner_id": str(saved.owner_id),
+            "title": saved.title,
+            "description": saved.description,
+            "is_public": saved.is_public,
+            "parent_node_id": str(saved.parent_node_id) if saved.parent_node_id else None,
+            "created_at": saved.created_at.isoformat(),
+        }
+    except StudyNodeNotFoundError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ResourceOwnershipError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.get("/study-maps/{map_id}")
@@ -310,13 +290,15 @@ def get_study_map_graph(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Retorna o grafo completo do mapa com nós, arestas, níveis SRS e status de desbloqueio."""
+    """Retorna grafo completo da Árvore de Estudos com níveis FSRS e desbloqueios."""
     use_case = GetStudyMapGraphUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         edge_repo=SqlAlchemyStudyEdgeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
+        question_repo=SqlAlchemyQuestionRepository(db),
+        knowledge_repo=SqlAlchemyKnowledgeSourceRepository(db),
         progress_repo=SqlAlchemyQuestionProgressRepository(db),
+        clock_service=system_clock,
     )
     try:
         graph = use_case.execute(map_id=map_id, user_id=current_user.id)
@@ -327,9 +309,9 @@ def get_study_map_graph(
                 "title": graph.map.title,
                 "description": graph.map.description,
                 "is_public": graph.map.is_public,
-                "parent_node_id": str(graph.map.parent_node_id)
-                if graph.map.parent_node_id
-                else None,
+                "parent_node_id": (
+                    str(graph.map.parent_node_id) if graph.map.parent_node_id else None
+                ),
             },
             "nodes": [_serialize_node(n) for n in graph.nodes],
             "edges": [_serialize_edge(e) for e in graph.edges],
@@ -346,7 +328,7 @@ def delete_study_map(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Remove um mapa de estudo e seus nós/arestas em cascata."""
+    """Remove um mapa de estudo e seus nós/arestas/perguntas em cascata."""
     map_repo = SqlAlchemyStudyMapRepository(db)
     existing = map_repo.get_by_id(map_id)
     if existing is None:
@@ -354,16 +336,20 @@ def delete_study_map(
     if existing.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acesso negado.")
     map_repo.delete(map_id)
+    db.commit()
 
 
-@_study_tree_base_router.post("/study-maps/{map_id}/nodes", status_code=status.HTTP_201_CREATED)
+@_study_tree_base_router.post(
+    "/study-maps/{map_id}/nodes",
+    status_code=status.HTTP_201_CREATED,
+)
 def create_study_node(
     map_id: UUID,
     payload: CreateStudyNodeRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria um novo nó no mapa na posição (x, y) informada."""
+    """Cria novo nó posicionado no Canvas."""
     use_case = CreateStudyNodeUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
@@ -377,26 +363,28 @@ def create_study_node(
             icon=payload.icon,
         )
         node = use_case.execute(map_id=map_id, user_id=current_user.id, dto=dto)
+        db.commit()
         return _serialize_node(node)
     except StudyMapNotFoundError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
-@_study_tree_base_router.patch(
-    "/study-maps/{map_id}/nodes/positions-batch", status_code=status.HTTP_204_NO_CONTENT
-)
-@_study_tree_base_router.put(
-    "/study-maps/{map_id}/nodes/positions-batch", status_code=status.HTTP_204_NO_CONTENT
-)
-def update_node_positions_batch(
+@_study_tree_base_router.patch("/study-maps/{map_id}/nodes/positions-batch")
+@_study_tree_base_router.put("/study-maps/{map_id}/nodes/positions-batch")
+def update_positions_batch(
     map_id: UUID,
     payload: UpdatePositionsBatchRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> None:
-    """Atualiza em lote as coordenadas (x, y) de múltiplos nós após arrastes no canvas."""
+) -> dict[str, str]:
+    """Salva coordenadas (x, y) em lote após drag-and-drop."""
     use_case = UpdateNodePositionsBatchUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
@@ -407,9 +395,13 @@ def update_node_positions_batch(
             for item in payload.positions
         ]
         use_case.execute(map_id=map_id, user_id=current_user.id, positions=dtos)
+        db.commit()
+        return {"status": "ok"}
     except StudyMapNotFoundError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
@@ -422,7 +414,7 @@ def update_study_node(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Atualiza título, descrição ou ícone de um nó."""
+    """Atualiza metadados (título, descrição, ícone) de um nó."""
     use_case = UpdateStudyNodeUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
@@ -433,18 +425,36 @@ def update_study_node(
             description=payload.description,
             icon=payload.icon,
         )
-        node = use_case.execute(map_id=map_id, user_id=current_user.id, node_id=node_id, dto=dto)
-        return _serialize_node(node)
+        saved = use_case.execute(
+            map_id=map_id,
+            node_id=node_id,
+            user_id=current_user.id,
+            dto=dto,
+        )
+        db.commit()
+        return {
+            "id": str(saved.id),
+            "map_id": str(saved.map_id),
+            "title": saved.title,
+            "description": saved.description,
+            "pos_x": saved.pos_x,
+            "pos_y": saved.pos_y,
+            "icon": saved.icon,
+        }
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except DomainValidationError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.delete(
-    "/study-maps/{map_id}/nodes/{node_id}", status_code=status.HTTP_204_NO_CONTENT
+    "/study-maps/{map_id}/nodes/{node_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_study_node(
     map_id: UUID,
@@ -452,16 +462,19 @@ def delete_study_node(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Remove um nó do mapa."""
+    """Remove um nó da árvore de estudos."""
     use_case = DeleteStudyNodeUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
     )
     try:
-        use_case.execute(map_id=map_id, user_id=current_user.id, node_id=node_id)
+        use_case.execute(map_id=map_id, node_id=node_id, user_id=current_user.id)
+        db.commit()
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
@@ -473,22 +486,25 @@ def update_node_theory(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Atualiza o conteúdo do Tomo de Sabedoria (teoria) de um nó."""
+    """Salva o Tomo Teórico Markdown do nó."""
     use_case = UpdateNodeTheoryUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
     )
     try:
-        updated = use_case.execute(
+        saved = use_case.execute(
             map_id=map_id,
             node_id=node_id,
             user_id=current_user.id,
             theory_content=payload.theory_content,
         )
-        return _serialize_node(updated)
+        db.commit()
+        return {"id": str(saved.id), "theory_content": saved.theory_content}
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
@@ -503,19 +519,19 @@ def create_node_question(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria uma provação SRS diretamente ancorada no nó."""
+    """Cria nova Pergunta Aberta diretamente vinculada ao nó."""
     effective_prompt = (payload.prompt or payload.statement).strip()
     if not effective_prompt:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="O enunciado da pergunta ('prompt' ou 'statement') é obrigatório.",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="O enunciado da pergunta não pode ser vazio.",
         )
     use_case = CreateNodeQuestionUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
         progress_repo=SqlAlchemyQuestionProgressRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
+        clock_service=system_clock,
     )
     try:
         res = use_case.execute(
@@ -531,74 +547,71 @@ def create_node_question(
             "question_id": str(res["id"]),
             "node_id": str(res["node_id"]),
             "prompt": res["prompt"],
-            "statement": res["statement"],
             "expected_answer": res["expected_answer"],
-            "current_level": res["current_level"],
-            "next_review_date": res["next_review_date"],
             "created_at": res["created_at"],
         }
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.post(
     "/study-maps/{map_id}/nodes/{node_id}/questions/batch",
     status_code=status.HTTP_201_CREATED,
 )
-def create_node_questions_batch(
+def batch_create_node_questions(
     map_id: UUID,
     node_id: UUID,
     payload: BatchCreateNodeQuestionsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Cria múltiplas perguntas SRS em lote diretamente no nó."""
+) -> dict[str, Any]:
+    """Cria múltiplas Perguntas Abertas em lote vinculadas ao nó."""
     use_case = CreateNodeQuestionUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
         progress_repo=SqlAlchemyQuestionProgressRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
+        clock_service=system_clock,
     )
-    results: list[dict[str, Any]] = []
+    created_items: list[dict[str, Any]] = []
     try:
-        for q_req in payload.questions:
-            effective_prompt = (q_req.prompt or q_req.statement).strip()
+        for item in payload.questions:
+            effective_prompt = (item.prompt or item.statement).strip()
             if not effective_prompt:
-                continue
+                raise DomainValidationError("Enunciado não pode ser vazio.")
             res = use_case.execute(
                 map_id=map_id,
                 node_id=node_id,
                 user_id=current_user.id,
                 prompt=effective_prompt,
-                expected_answer=q_req.expected_answer.strip(),
+                expected_answer=item.expected_answer.strip(),
             )
-            results.append(
+            created_items.append(
                 {
                     "id": str(res["id"]),
                     "question_id": str(res["id"]),
-                    "node_id": str(res["node_id"]),
                     "prompt": res["prompt"],
-                    "statement": res["statement"],
                     "expected_answer": res["expected_answer"],
-                    "current_level": res["current_level"],
-                    "next_review_date": res["next_review_date"],
-                    "created_at": res["created_at"],
                 }
             )
-        if not results:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Nenhuma pergunta com enunciado válido foi enviada no lote.",
-            )
         db.commit()
-        return results
+        return {"created_count": len(created_items), "questions": created_items}
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.delete(
@@ -612,12 +625,11 @@ def delete_node_question(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Exclui uma provação SRS associada ao nó."""
+    """Remove pergunta vinculada ao nó."""
     use_case = DeleteNodeQuestionUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
     )
     try:
         use_case.execute(
@@ -626,15 +638,16 @@ def delete_node_question(
             user_id=current_user.id,
             question_id=question_id,
         )
+        db.commit()
     except (StudyMapNotFoundError, StudyNodeNotFoundError, QuestionNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-@_study_tree_base_router.post(
-    "/study-maps/{map_id}/nodes/{node_id}/questions/{question_id}/review",
-)
+@_study_tree_base_router.post("/study-maps/{map_id}/nodes/{node_id}/questions/{question_id}/review")
 def review_node_question(
     map_id: UUID,
     node_id: UUID,
@@ -643,15 +656,15 @@ def review_node_question(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Submete uma revisão SRS no nó com suporte ao Modo Treino Livre."""
+    """Submete revisão FSRS-4.5 no Grimório do nó com suporte a Modo Treino Livre."""
     use_case = ReviewNodeQuestionUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
         progress_repo=SqlAlchemyQuestionProgressRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
         edge_repo=SqlAlchemyStudyEdgeRepository(db),
         audit_repo=SqlAlchemyReviewAuditRepository(db),
+        clock_service=system_clock,
     )
     try:
         res = use_case.execute(
@@ -659,18 +672,22 @@ def review_node_question(
             node_id=node_id,
             user_id=current_user.id,
             question_id=question_id,
-            score=payload.score,
+            rating=payload.rating,
             difficulty=payload.difficulty,
             student_answer=payload.student_answer,
-            ai_feedback=payload.ai_feedback,
             evaluation_mode=payload.evaluation_mode,
         )
         db.commit()
         return {k: (str(v) if isinstance(v, UUID) else v) for k, v in res.items()}
     except (StudyMapNotFoundError, StudyNodeNotFoundError, QuestionNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.post(
@@ -684,12 +701,11 @@ def create_node_material(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria um material/pergaminho inline associado ao nó."""
+    """Adiciona material de apoio local ao nó sem fragmentação por IA."""
     use_case = CreateNodeMaterialUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
-        source_repo=SqlAlchemyKnowledgeSourceRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
+        knowledge_repo=SqlAlchemyKnowledgeSourceRepository(db),
     )
     try:
         res = use_case.execute(
@@ -700,6 +716,7 @@ def create_node_material(
             raw_text=payload.raw_text,
             content_type=payload.content_type,
         )
+        db.commit()
         return {
             "id": str(res["id"]),
             "material_id": str(res["id"]),
@@ -711,9 +728,14 @@ def create_node_material(
             "created_at": res["created_at"],
         }
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (EmptyKnowledgeContentError, DomainValidationError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.delete(
@@ -727,12 +749,11 @@ def delete_node_material(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Remove um material associado ao nó."""
+    """Remove material de estudo do nó."""
     use_case = DeleteNodeMaterialUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
-        source_repo=SqlAlchemyKnowledgeSourceRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
+        knowledge_repo=SqlAlchemyKnowledgeSourceRepository(db),
     )
     try:
         use_case.execute(
@@ -741,20 +762,30 @@ def delete_node_material(
             user_id=current_user.id,
             material_id=material_id,
         )
-    except (StudyMapNotFoundError, StudyNodeNotFoundError, EntityNotFoundError) as exc:
+        db.commit()
+    except (
+        StudyMapNotFoundError,
+        StudyNodeNotFoundError,
+        KnowledgeSourceNotFoundError,
+    ) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-@_study_tree_base_router.post("/study-maps/{map_id}/edges", status_code=status.HTTP_201_CREATED)
+@_study_tree_base_router.post(
+    "/study-maps/{map_id}/edges",
+    status_code=status.HTTP_201_CREATED,
+)
 def connect_study_nodes(
     map_id: UUID,
     payload: ConnectNodesRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria uma aresta de pré-requisito entre dois nós com verificação de ciclo topológico."""
+    """Cria aresta de pré-requisito preservando invariante DAG."""
     use_case = ConnectStudyNodesUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
@@ -767,18 +798,22 @@ def connect_study_nodes(
             required_level=payload.required_level,
         )
         edge = use_case.execute(map_id=map_id, user_id=current_user.id, dto=dto)
+        db.commit()
         return _serialize_edge(edge)
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ResourceOwnershipError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except (
         CyclicDependencyError,
         SelfReferencingEdgeError,
         CrossMapEdgeError,
         DomainValidationError,
     ) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ResourceOwnershipError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.patch("/study-maps/{map_id}/edges/{edge_id}")
@@ -789,25 +824,31 @@ def update_study_edge(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Atualiza o nível de maestria requerido em uma dependência orientada."""
+    """Atualiza nível mínimo exigido na aresta."""
     use_case = UpdateStudyEdgeUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         edge_repo=SqlAlchemyStudyEdgeRepository(db),
     )
     try:
-        dto = UpdateStudyEdgeDTO(required_level=payload.required_level)
-        edge = use_case.execute(map_id=map_id, edge_id=edge_id, user_id=current_user.id, dto=dto)
+        edge = use_case.execute(
+            map_id=map_id,
+            edge_id=edge_id,
+            user_id=current_user.id,
+            dto=UpdateStudyEdgeDTO(required_level=payload.required_level),
+        )
+        db.commit()
         return _serialize_edge(edge)
     except (StudyMapNotFoundError, StudyEdgeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except DomainValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_study_tree_base_router.delete(
-    "/study-maps/{map_id}/edges/{edge_id}", status_code=status.HTTP_204_NO_CONTENT
+    "/study-maps/{map_id}/edges/{edge_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
 )
 def disconnect_study_nodes(
     map_id: UUID,
@@ -815,82 +856,19 @@ def disconnect_study_nodes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Remove uma dependência orientada entre nós."""
+    """Remove uma aresta do mapa."""
     use_case = DisconnectStudyNodesUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         edge_repo=SqlAlchemyStudyEdgeRepository(db),
     )
     try:
-        use_case.execute(map_id=map_id, user_id=current_user.id, edge_id=edge_id)
+        use_case.execute(map_id=map_id, edge_id=edge_id, user_id=current_user.id)
+        db.commit()
     except (StudyMapNotFoundError, StudyEdgeNotFoundError) as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ResourceOwnershipError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-
-
-@_study_tree_base_router.post(
-    "/study-maps/{map_id}/nodes/{node_id}/contents", status_code=status.HTTP_204_NO_CONTENT
-)
-def attach_content_to_node(
-    map_id: UUID,
-    node_id: UUID,
-    payload: AttachContentRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> None:
-    """Vincula uma pergunta, material ou flashcard ao nó."""
-    use_case = AttachContentToNodeUseCase(
-        map_repo=SqlAlchemyStudyMapRepository(db),
-        node_repo=SqlAlchemyStudyNodeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
-    )
-    try:
-        use_case.execute(
-            map_id=map_id,
-            user_id=current_user.id,
-            node_id=node_id,
-            content_type=payload.content_type,
-            content_id=payload.content_id,
-        )
-    except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except DomainValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ResourceOwnershipError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-
-
-@_study_tree_base_router.delete(
-    "/study-maps/{map_id}/nodes/{node_id}/contents/{content_type}/{content_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-def detach_content_from_node(
-    map_id: UUID,
-    node_id: UUID,
-    content_type: str,
-    content_id: UUID,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> None:
-    """Desvincula uma pergunta, material ou flashcard do nó."""
-    use_case = DetachContentFromNodeUseCase(
-        map_repo=SqlAlchemyStudyMapRepository(db),
-        node_repo=SqlAlchemyStudyNodeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
-    )
-    try:
-        use_case.execute(
-            map_id=map_id,
-            user_id=current_user.id,
-            node_id=node_id,
-            content_type=content_type,
-            content_id=content_id,
-        )
-    except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except DomainValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ResourceOwnershipError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
@@ -902,15 +880,14 @@ def get_node_study_hub(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Retorna todos os conteúdos agrupados do nó para sessão de estudo ativo."""
+    """Consolida materiais, questões e preview FSRS de um nó para o painel do canvas."""
     use_case = GetNodeStudyHubUseCase(
         map_repo=SqlAlchemyStudyMapRepository(db),
         node_repo=SqlAlchemyStudyNodeRepository(db),
-        content_repo=SqlAlchemyNodeContentRepository(db),
         progress_repo=SqlAlchemyQuestionProgressRepository(db),
         question_repo=SqlAlchemyQuestionRepository(db),
         knowledge_repo=SqlAlchemyKnowledgeSourceRepository(db),
-        flashcard_repo=SqlAlchemyFlashcardRepository(db),
+        clock_service=system_clock,
     )
     try:
         hub = use_case.execute(map_id=map_id, user_id=current_user.id, node_id=node_id)
@@ -919,7 +896,6 @@ def get_node_study_hub(
             "materials": hub.materials,
             "due_questions": hub.due_questions,
             "all_questions": hub.all_questions,
-            "flashcards": hub.flashcards,
         }
     except (StudyMapNotFoundError, StudyNodeNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -927,21 +903,8 @@ def get_node_study_hub(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-# --- Roteadores Exportados (com suporte a /api/v1 e /api) ---
-
-api_study_tree_router = APIRouter(prefix="/api/v1", tags=["Study Tree & Knowledge Graph"])
+api_study_tree_router = APIRouter(prefix="/api/v1", tags=["Study Tree RPG"])
 api_study_tree_router.include_router(_study_tree_base_router)
 
-api_study_tree_compat_router = APIRouter(
-    prefix="/api", tags=["Study Tree & Knowledge Graph (Compat)"]
-)
+api_study_tree_compat_router = APIRouter(prefix="/api", tags=["Study Tree RPG (Compat)"])
 api_study_tree_compat_router.include_router(_study_tree_base_router)
-
-__all__ = [
-    "api_study_tree_router",
-    "api_study_tree_compat_router",
-    "_serialize_node",
-    "_serialize_edge",
-    "UpdateStudyEdgeRequest",
-    "BatchCreateNodeQuestionsRequest",
-]

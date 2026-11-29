@@ -7,22 +7,48 @@ from uuid import UUID, uuid4
 
 from src.domain.exceptions import (
     DomainValidationError,
-    EmptyKnowledgeContentError,
-    InsufficientTokensError,
     InvalidEmailError,
-    InvalidEmbeddingError,
     InvalidExpectedAnswerError,
     InvalidGoogleSubError,
     InvalidPromptError,
+    MediaValidationError,
     SelfReferencingEdgeError,
+)
+from src.domain.fsrs import (
+    RATING_NAMES,
+    VALID_CARD_STATES,
+    VALID_RATINGS,
+    FSRSConfig,
+    FSRSSchedulerService,
+    FSRSState,
+    parse_steps,
 )
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
 
+ALLOWED_IMAGE_MIMES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+)
+ALLOWED_AUDIO_MIMES: frozenset[str] = frozenset(
+    {
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/ogg",
+        "audio/webm",
+        "audio/mp4",
+        "audio/x-m4a",
+        "audio/aac",
+    }
+)
+MAX_IMAGE_BYTES: int = 10 * 1024 * 1024
+MAX_AUDIO_BYTES: int = 20 * 1024 * 1024
+
 
 @dataclass(slots=True)
 class User:
-    """Entidade que representa um Usuário/Estudante autenticado."""
+    """Entidade que representa um Usuário/Estudante autenticado via Google OAuth."""
 
     google_sub: str
     email: str
@@ -53,622 +79,382 @@ class User:
         return bool(EMAIL_REGEX.match(email))
 
 
-@dataclass(slots=True)
-class Subject:
-    """Entidade que representa uma Matéria macro de estudo com suporte
-    a multi-tenancy e compartilhamento read-only.
-    """
+@dataclass(slots=True, frozen=True)
+class MediaItem:
+    """Objeto de valor representando um arquivo de imagem ou áudio anexado a um flashcard."""
 
-    name: str
-    id: UUID = field(default_factory=uuid4)
-    owner_id: UUID = field(default_factory=uuid4)
-    is_public: bool = False
-    created_at: date = field(default_factory=date.today)
+    key: str
+    media_type: str
+    mime_type: str
+    filename: str
+    size_bytes: int
 
     def __post_init__(self) -> None:
-        self.name = self.name.strip()
-        if len(self.name) < 2 or len(self.name) > 100:
-            raise DomainValidationError("Nome da matéria deve ter entre 2 e 100 caracteres.")
+        clean_key = self.key.strip() if self.key else ""
+        clean_type = self.media_type.strip().lower() if self.media_type else ""
+        clean_mime = self.mime_type.strip().lower() if self.mime_type else ""
+        clean_name = self.filename.strip() if self.filename else ""
 
-    def can_be_edited_by(self, user_id: UUID | None) -> bool:
-        """Determina se o usuário possui permissão de edição/exclusão (apenas o proprietário)."""
-        if user_id is None:
-            return False
-        return self.owner_id == user_id
+        object.__setattr__(self, "key", clean_key)
+        object.__setattr__(self, "media_type", clean_type)
+        object.__setattr__(self, "mime_type", clean_mime)
+        object.__setattr__(self, "filename", clean_name)
 
-    def can_be_studied_by(self, user_id: UUID | None) -> bool:
-        """Determina se o usuário possui permissão de estudo (proprietário ou matéria pública)."""
-        if user_id is not None and self.owner_id == user_id:
-            return True
-        return self.is_public
+        if not clean_key or ".." in clean_key or clean_key.startswith("/"):
+            raise MediaValidationError("Chave de mídia inválida.")
+        if clean_type not in ("image", "audio"):
+            raise MediaValidationError(f"Tipo de mídia não suportado: '{clean_type}'.")
+        if not clean_name or len(clean_name) > 255:
+            raise MediaValidationError("Nome do arquivo de mídia inválido.")
+        if self.size_bytes <= 0:
+            raise MediaValidationError("Tamanho do arquivo de mídia deve ser maior que zero.")
+
+        if clean_type == "image":
+            if clean_mime not in ALLOWED_IMAGE_MIMES:
+                raise MediaValidationError(f"MIME type de imagem não permitido: '{clean_mime}'.")
+            if self.size_bytes > MAX_IMAGE_BYTES:
+                raise MediaValidationError("Imagem excede o limite máximo de 10 MB.")
+        else:
+            if clean_mime not in ALLOWED_AUDIO_MIMES:
+                raise MediaValidationError(f"MIME type de áudio não permitido: '{clean_mime}'.")
+            if self.size_bytes > MAX_AUDIO_BYTES:
+                raise MediaValidationError("Áudio excede o limite máximo de 20 MB.")
 
 
 @dataclass(slots=True)
-class Topic:
-    """Entidade que representa um Tema/Tópico pertencente a uma Matéria."""
+class Deck:
+    """Entidade representando um Baralho ou Sub-baralho estilo Anki com configurações FSRS."""
 
-    subject_id: UUID
+    owner_id: UUID
     name: str
+    parent_id: UUID | None = None
+    description: str | None = None
+    new_cards_per_day: int = 20
+    max_reviews_per_day: int = 200
+    desired_retention: float = 0.90
+    learning_steps: str = "1,10"
+    relearning_steps: str = "10"
     id: UUID = field(default_factory=uuid4)
-    created_at: date = field(default_factory=date.today)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
-        self.name = self.name.strip()
-        if len(self.name) < 2 or len(self.name) > 100:
-            raise DomainValidationError("Nome do tema deve ter entre 2 e 100 caracteres.")
+        self.name = self.name.strip() if self.name is not None else ""
+        if self.description is not None:
+            cleaned_desc = self.description.strip()
+            self.description = cleaned_desc if cleaned_desc else None
+
+        if not self.name or len(self.name) > 150:
+            raise DomainValidationError("Nome do baralho deve ter entre 1 e 150 caracteres.")
+        if self.parent_id is not None and self.parent_id == self.id:
+            raise DomainValidationError("Um baralho não pode ser pai de si mesmo.")
+        if not (0 <= self.new_cards_per_day <= 9999):
+            raise DomainValidationError(
+                "Limite de novos cartões por dia deve estar entre 0 e 9999."
+            )
+        if not (0 <= self.max_reviews_per_day <= 9999):
+            raise DomainValidationError("Limite de revisões por dia deve estar entre 0 e 9999.")
+        if not (0.70 <= self.desired_retention <= 0.97):
+            raise DomainValidationError("Retenção alvo FSRS deve estar entre 0.70 e 0.97.")
+
+        parsed_learn = parse_steps(self.learning_steps)
+        parsed_relearn = parse_steps(self.relearning_steps)
+        self.learning_steps = ",".join(str(x) for x in parsed_learn)
+        self.relearning_steps = ",".join(str(x) for x in parsed_relearn)
+
+    def fsrs_config(self) -> FSRSConfig:
+        """Retorna a configuração FSRS derivada deste baralho."""
+        return FSRSConfig.from_strings(
+            desired_retention=self.desired_retention,
+            learning_steps=self.learning_steps,
+            relearning_steps=self.relearning_steps,
+        )
 
 
 @dataclass(slots=True)
 class Flashcard:
-    """Entidade que representa um Flashcard com suporte a múltiplos temas (ADR-004)."""
+    """Entidade de Flashcard (Básico Frente/Verso) com suporte a mídias e estado FSRS."""
 
-    front: str
-    back: str
-    topic_ids: tuple[UUID, ...] = field(default_factory=tuple)
-    position: int = 100
+    deck_id: UUID
+    owner_id: UUID
+    front_text: str = ""
+    back_text: str = ""
+    front_media: tuple[MediaItem, ...] = ()
+    back_media: tuple[MediaItem, ...] = ()
+    tags: tuple[str, ...] = ()
+    autoplay_audio: bool = True
+    is_suspended: bool = False
+    state: str = "NEW"
+    stability: float = 0.0
+    difficulty: float = 0.0
+    due_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    last_reviewed_at: datetime | None = None
+    reps: int = 0
+    lapses: int = 0
+    step_index: int = 0
     id: UUID = field(default_factory=uuid4)
-    created_at: date = field(default_factory=date.today)
-
-    def __init__(
-        self,
-        front: str,
-        back: str,
-        topic_ids: tuple[UUID, ...] | list[UUID] | None = None,
-        position: int = 100,
-        id: UUID | None = None,
-        created_at: date | None = None,
-        topic_id: UUID | None = None,
-    ) -> None:
-        self.front = front.strip() if front is not None else ""
-        self.back = back.strip() if back is not None else ""
-        self.position = position
-        self.id = id if id is not None else uuid4()
-        self.created_at = created_at if created_at is not None else date.today()
-
-        resolved_topics: tuple[UUID, ...]
-        if topic_ids is not None:
-            resolved_topics = tuple(topic_ids)
-        elif topic_id is not None:
-            resolved_topics = (topic_id,)
-        else:
-            resolved_topics = ()
-
-        self.topic_ids = resolved_topics
-
-        if not self.topic_ids or len(self.topic_ids) < 1:
-            raise DomainValidationError("Flashcard deve estar associado a pelo menos 1 tema.")
-
-        if len(self.topic_ids) > 5:
-            raise DomainValidationError("Flashcard pode estar associado a no máximo 5 temas.")
-
-        if len(set(self.topic_ids)) != len(self.topic_ids):
-            raise DomainValidationError("Flashcard não pode conter temas duplicados.")
-
-        if len(self.front) < 1 or len(self.front) > 5000:
-            raise DomainValidationError("Frente do flashcard deve ter entre 1 e 5.000 caracteres.")
-
-        if len(self.back) < 1 or len(self.back) > 10000:
-            raise DomainValidationError("Verso do flashcard deve ter entre 1 e 10.000 caracteres.")
-
-        if self.position < 1:
-            raise DomainValidationError(
-                "Posição do flashcard deve ser um inteiro positivo maior ou igual a 1."
-            )
-
-    @property
-    def primary_topic_id(self) -> UUID:
-        """Retorna o tema principal (primeiro) do flashcard."""
-        return self.topic_ids[0]
-
-    @property
-    def topic_id(self) -> UUID:
-        """Propriedade de compatibilidade retornando o primeiro tema associado."""
-        return self.topic_ids[0]
-
-    def update_content(self, front: str, back: str) -> None:
-        """Atualiza frente e verso do flashcard aplicando validações de domínio."""
-        clean_front = front.strip() if front is not None else ""
-        clean_back = back.strip() if back is not None else ""
-        if len(clean_front) < 1 or len(clean_front) > 5000:
-            raise DomainValidationError("Frente do flashcard deve ter entre 1 e 5.000 caracteres.")
-        if len(clean_back) < 1 or len(clean_back) > 10000:
-            raise DomainValidationError("Verso do flashcard deve ter entre 1 e 10.000 caracteres.")
-        self.front = clean_front
-        self.back = clean_back
-
-
-@dataclass(slots=True)
-class FlashcardPoolSession:
-    """Entidade de domínio rica representando a sessão efêmera de estudo.
-
-    A fila `card_queue` contém exclusivamente a fatia da rodada ativa
-    (50 a 100 UUIDs), otimizando o consumo de RAM em larga escala.
-    """
-
-    id: UUID = field(default_factory=uuid4)
-    user_id: UUID = field(default_factory=uuid4)
-    subject_id: UUID | None = None
-    topic_id_filter: UUID | None = None
-    round_number: int = 1
-    current_index: int = 0  # Cursor na fila (0 a N-1)
-    card_queue: list[UUID] = field(default_factory=list)  # Janela ativa da rodada
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
-    # Campos e métodos de compatibilidade (Depreciados: programados para remoção na Sprint 03)
-    subject_id_filter: UUID | None = None  # Depreciado: use `subject_id`
-    current_position: int = 0  # Depreciado: use `current_index` com `card_queue`
-    is_active: bool = True
-
     def __post_init__(self) -> None:
-        if self.subject_id is None and self.subject_id_filter is not None:
-            self.subject_id = self.subject_id_filter
-        elif self.subject_id_filter is None and self.subject_id is not None:
-            self.subject_id_filter = self.subject_id
+        self.front_text = self.front_text.strip() if self.front_text is not None else ""
+        self.back_text = self.back_text.strip() if self.back_text is not None else ""
+        self.front_media = tuple(self.front_media or ())
+        self.back_media = tuple(self.back_media or ())
 
-        if self.current_index < 0:
-            raise DomainValidationError("O índice atual não pode ser negativo.")
-        if self.round_number < 1:
-            raise DomainValidationError("O número da rodada deve ser >= 1.")
+        normalized_tags: list[str] = []
+        seen_tags: set[str] = set()
+        for raw_tag in self.tags or ():
+            clean_tag = str(raw_tag).strip()
+            if clean_tag and clean_tag.lower() not in seen_tags:
+                if len(clean_tag) > 50:
+                    raise DomainValidationError("Cada tag pode ter no máximo 50 caracteres.")
+                seen_tags.add(clean_tag.lower())
+                normalized_tags.append(clean_tag)
+        if len(normalized_tags) > 20:
+            raise DomainValidationError("Um flashcard pode possuir no máximo 20 tags.")
+        self.tags = tuple(normalized_tags)
 
-    def get_current_card_id(self) -> UUID | None:
-        if self.current_index < len(self.card_queue):
-            return self.card_queue[self.current_index]
-        return None
+        if not self.front_text and not self.front_media:
+            raise DomainValidationError(
+                "A frente do flashcard deve conter texto ou ao menos uma mídia (imagem/áudio)."
+            )
+        if not self.back_text and not self.back_media:
+            raise DomainValidationError(
+                "O verso do flashcard deve conter texto ou ao menos uma mídia (imagem/áudio)."
+            )
+        if len(self.front_text) > 10_000:
+            raise DomainValidationError("Texto da frente deve ter no máximo 10.000 caracteres.")
+        if len(self.back_text) > 10_000:
+            raise DomainValidationError("Texto do verso deve ter no máximo 10.000 caracteres.")
+        if len(self.front_media) > 10 or len(self.back_media) > 10:
+            raise DomainValidationError("Máximo de 10 mídias por face do flashcard.")
 
-    def advance(self) -> None:
-        self.current_index += 1
+        # Valida invariantes FSRS
+        self.fsrs_state()
+
+    def fsrs_state(self) -> FSRSState:
+        """Projeta o estado FSRS atual deste flashcard."""
+        return FSRSState(
+            state=self.state,
+            stability=self.stability,
+            difficulty=self.difficulty,
+            due_at=self.due_at,
+            last_reviewed_at=self.last_reviewed_at,
+            reps=self.reps,
+            lapses=self.lapses,
+            step_index=self.step_index,
+        )
+
+    def apply_fsrs_state(self, new_state: FSRSState) -> None:
+        """Aplica o novo estado calculado pelo FSRSSchedulerService."""
+        self.state = new_state.state
+        self.stability = new_state.stability
+        self.difficulty = new_state.difficulty
+        self.due_at = new_state.due_at
+        self.last_reviewed_at = new_state.last_reviewed_at
+        self.reps = new_state.reps
+        self.lapses = new_state.lapses
+        self.step_index = new_state.step_index
         self.updated_at = datetime.now(UTC)
 
-    def is_round_finished(self) -> bool:
-        return self.current_index >= len(self.card_queue)
-
-    def start_new_round(self, shuffled_ids: list[UUID]) -> None:
-        if not shuffled_ids:
-            raise DomainValidationError("A nova rodada requer uma lista não-vazia de IDs.")
-        self.round_number += 1
-        self.card_queue = list(shuffled_ids)
-        self.current_index = 0
+    def update_content(
+        self,
+        front_text: str,
+        back_text: str,
+        front_media: tuple[MediaItem, ...] | None = None,
+        back_media: tuple[MediaItem, ...] | None = None,
+        tags: tuple[str, ...] | None = None,
+        autoplay_audio: bool | None = None,
+    ) -> None:
+        """Atualiza conteúdo, mídias e tags do flashcard mantendo invariantes de domínio."""
+        self.front_text = front_text
+        self.back_text = back_text
+        if front_media is not None:
+            self.front_media = tuple(front_media)
+        if back_media is not None:
+            self.back_media = tuple(back_media)
+        if tags is not None:
+            self.tags = tuple(tags)
+        if autoplay_audio is not None:
+            self.autoplay_audio = autoplay_audio
         self.updated_at = datetime.now(UTC)
+        self.__post_init__()
 
-    def advance_to(self, position: int) -> None:
-        """[DEPRECIADO: Remoção Sprint 03] Avança o ponteiro de exibição para nova posição."""
-        self.current_position = position
-        self.updated_at = datetime.now(UTC)
+    @property
+    def mastery_level(self) -> int:
+        """Retorna nível derivado 0..6 com base na estabilidade FSRS."""
+        return FSRSSchedulerService.derive_mastery_level(self.state, self.stability)
 
-    def next_round(self, initial_position: int = 100) -> None:
-        """[DEPRECIADO: Remoção na Sprint 03] Incrementa a rodada e redefine o ponteiro."""
-        self.round_number += 1
-        self.current_position = initial_position
-        self.current_index = 0
-        self.updated_at = datetime.now(UTC)
+    @property
+    def is_mature(self) -> bool:
+        """Retorna True se o cartão atingiu maturidade Anki (estabilidade >= 21 dias)."""
+        return self.state == "REVIEW" and self.stability >= 21.0
 
 
 @dataclass(slots=True)
 class Question:
-    """Entidade que representa uma Pergunta Aberta pertencente a um ou mais Temas (N:N)."""
+    """Entidade que representa uma Pergunta Aberta ancorada a um Nó da Árvore RPG."""
 
-    prompt: str = ""
-    expected_answer: str = ""
-    topic_ids: tuple[UUID, ...] = field(default_factory=tuple)
-    node_id: UUID | None = None
+    owner_id: UUID
+    node_id: UUID
+    prompt: str
+    expected_answer: str
     id: UUID = field(default_factory=uuid4)
     created_at: date = field(default_factory=date.today)
-
-    def __init__(
-        self,
-        prompt_or_topic_id: str | UUID = "",
-        expected_answer_or_prompt: str = "",
-        topic_ids: tuple[UUID, ...] | list[UUID] | None = None,
-        id: UUID | None = None,
-        created_at: date | None = None,
-        topic_id: UUID | None = None,
-        prompt: str | None = None,
-        expected_answer: str | None = None,
-        node_id: UUID | None = None,
-    ) -> None:
-        actual_prompt: str = ""
-        actual_answer: str = ""
-        actual_topic_id: UUID | None = topic_id
-
-        if isinstance(prompt_or_topic_id, UUID):
-            actual_topic_id = prompt_or_topic_id
-            actual_prompt = expected_answer_or_prompt
-            if isinstance(topic_ids, str):
-                actual_answer = topic_ids
-                topic_ids = None
-            elif expected_answer is not None:
-                actual_answer = expected_answer
-        else:
-            actual_prompt = prompt if prompt is not None else str(prompt_or_topic_id)
-            actual_answer = (
-                expected_answer if expected_answer is not None else str(expected_answer_or_prompt)
-            )
-
-        self.prompt = actual_prompt.strip() if actual_prompt is not None else ""
-        self.expected_answer = actual_answer.strip() if actual_answer is not None else ""
-        self.id = id if id is not None else uuid4()
-        self.created_at = created_at if created_at is not None else date.today()
-        self.node_id = node_id
-
-        resolved_topics: tuple[UUID, ...]
-        if topic_ids is not None:
-            resolved_topics = tuple(topic_ids)
-        elif actual_topic_id is not None:
-            resolved_topics = (actual_topic_id,)
-        elif node_id is not None:
-            resolved_topics = (node_id,)
-        else:
-            resolved_topics = ()
-
-        self.topic_ids = resolved_topics
-        self.__post_init__()
 
     def __post_init__(self) -> None:
         self.prompt = self.prompt.strip() if self.prompt is not None else ""
         self.expected_answer = (
             self.expected_answer.strip() if self.expected_answer is not None else ""
         )
-        # topic_ids already defaulted to (node_id,) in __init__
-
-        if not self.topic_ids or len(self.topic_ids) < 1:
-            raise DomainValidationError("Pergunta deve estar associada a pelo menos 1 tema.")
-
-        if len(self.topic_ids) > 5:
-            raise DomainValidationError("Pergunta pode estar associada a no máximo 5 temas.")
-
-        if len(set(self.topic_ids)) != len(self.topic_ids):
-            raise DomainValidationError("Pergunta não pode conter temas duplicados.")
-
         if not self.prompt or len(self.prompt) > 10_000:
             raise InvalidPromptError("Enunciado deve ter entre 1 e 10.000 caracteres.")
         if not self.expected_answer or len(self.expected_answer) > 10_000:
             raise InvalidExpectedAnswerError("Gabarito deve ter entre 1 e 10.000 caracteres.")
 
-    @property
-    def primary_topic_id(self) -> UUID:
-        """Retorna o tema principal (primeiro) da pergunta."""
-        return self.topic_ids[0]
-
-    @property
-    def topic_id(self) -> UUID:
-        """Propriedade de compatibilidade retornando o primeiro tema associado."""
-        return self.topic_ids[0]
-
 
 @dataclass(slots=True)
 class UserQuestionProgress:
-    """Entidade que representa o progresso individual de um Estudante no motor SRS."""
+    """Progresso individual de um Estudante em uma Pergunta Aberta sob motor FSRS."""
 
     user_id: UUID
     question_id: UUID
-    current_level: int = 0
-    next_review_date: date = field(default_factory=date.today)
+    state: str = "NEW"
+    stability: float = 0.0
+    difficulty: float = 0.0
+    due_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_reviewed_at: datetime | None = None
+    reps: int = 0
+    lapses: int = 0
+    step_index: int = 0
     id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
-        if not (0 <= self.current_level <= 6):
-            raise DomainValidationError("O nível SRS deve estar estritamente entre 0 e 6.")
+        self.fsrs_state()
 
-    def apply_review(self, new_level: int, next_date: date, reviewed_at: datetime) -> None:
-        """Aplica a transição calculada pelo SpacingPolicyService preservando invariantes."""
-        if not (0 <= new_level <= 6):
-            raise DomainValidationError("O nível SRS deve pertencer ao intervalo [0, 6].")
-        self.current_level = new_level
-        self.next_review_date = next_date
-        self.last_reviewed_at = reviewed_at
+    def fsrs_state(self) -> FSRSState:
+        """Projeta o estado FSRS atual desta questão."""
+        return FSRSState(
+            state=self.state,
+            stability=self.stability,
+            difficulty=self.difficulty,
+            due_at=self.due_at,
+            last_reviewed_at=self.last_reviewed_at,
+            reps=self.reps,
+            lapses=self.lapses,
+            step_index=self.step_index,
+        )
+
+    def apply_fsrs_state(self, new_state: FSRSState) -> None:
+        """Aplica a transição calculada pelo FSRSSchedulerService preservando invariantes."""
+        self.state = new_state.state
+        self.stability = new_state.stability
+        self.difficulty = new_state.difficulty
+        self.due_at = new_state.due_at
+        self.last_reviewed_at = new_state.last_reviewed_at
+        self.reps = new_state.reps
+        self.lapses = new_state.lapses
+        self.step_index = new_state.step_index
+
+    @property
+    def current_level(self) -> int:
+        """Deriva nível de maestria 0..6 pela estabilidade FSRS."""
+        return FSRSSchedulerService.derive_mastery_level(self.state, self.stability)
+
+    @property
+    def next_review_date(self) -> date:
+        """Retorna a data de calendário da próxima revisão agendada."""
+        return self.due_at.date()
 
 
 @dataclass(slots=True, frozen=True)
 class ReviewAuditLog:
-    """Entidade indelével representando uma tentativa de revisão de pergunta aberta.
+    """Entidade indelével representando uma revisão FSRS (Flashcard ou Pergunta Aberta).
 
-    Preserva snapshot textual congelado da matéria e do tema no instante da avaliação,
-    garantindo imunidade analítica a edições ou exclusões posteriores do catálogo.
+    Preserva snapshot textual congelado e estado FSRS completo (para auditoria e Undo).
     """
 
     user_id: UUID | None
-    question_id: UUID | None
-    subject_id: UUID | None
-    topic_id: UUID | None
-    historical_subject_name: str
+    item_type: str
+    historical_collection_name: str
     historical_topic_name: str
     review_date: date
-    score: int
-    level_before: int
-    level_after: int
-    evaluation_mode: str = "MANUAL"
+    rating: int
+    state_before: str
+    state_after: str
+    stability_before: float
+    stability_after: float
+    difficulty_before: float
+    difficulty_after: float
+    due_before: datetime
+    due_after: datetime
+    reps_before: int = 0
+    lapses_before: int = 0
+    step_before: int = 0
+    level_before: int = 0
+    level_after: int = 0
+    flashcard_id: UUID | None = None
+    question_id: UUID | None = None
+    deck_id: UUID | None = None
+    map_id: UUID | None = None
+    node_id: UUID | None = None
+    evaluation_mode: str = "ANKI_FSRS"
+    student_answer: str | None = None
+    is_undone: bool = False
     logged_at: datetime | None = None
     id: UUID = field(default_factory=uuid4)
-    student_answer: str | None = None
-    ai_feedback: str | None = None
 
     def __post_init__(self) -> None:
-        if not (0 <= self.score <= 100):
-            raise DomainValidationError(f"O score deve estar entre 0 e 100. Recebido: {self.score}")
-        if not (0 <= self.level_before <= 6):
-            raise DomainValidationError(
-                f"O level_before deve estar entre 0 e 6. Recebido: {self.level_before}"
-            )
-        if not (0 <= self.level_after <= 6):
-            raise DomainValidationError(
-                f"O level_after deve estar entre 0 e 6. Recebido: {self.level_after}"
-            )
-        if not self.historical_subject_name or not self.historical_subject_name.strip():
-            raise DomainValidationError("O nome histórico da matéria não pode ser vazio.")
+        if self.item_type not in ("FLASHCARD", "QUESTION"):
+            raise DomainValidationError(f"Tipo de item inválido para auditoria: {self.item_type}")
+        if self.rating not in VALID_RATINGS:
+            raise DomainValidationError(f"Rating FSRS inválido: {self.rating}")
+        if self.state_before not in VALID_CARD_STATES or self.state_after not in VALID_CARD_STATES:
+            raise DomainValidationError("Estado FSRS inválido no registro de auditoria.")
+        if not (0 <= self.level_before <= 6) or not (0 <= self.level_after <= 6):
+            raise DomainValidationError("Nível derivado deve estar entre 0 e 6.")
+        if not self.historical_collection_name or not self.historical_collection_name.strip():
+            raise DomainValidationError("O nome histórico da coleção/baralho não pode ser vazio.")
         if not self.historical_topic_name or not self.historical_topic_name.strip():
-            raise DomainValidationError("O nome histórico do tema não pode ser vazio.")
-        if self.evaluation_mode not in (
-            "MANUAL",
-            "AI_TEXT",
-            "AI_AUDIO",
-            "MULTIAGENT_DISPUTE",
-            "TEXT_AI",
-            "VOICE_AI",
-        ):
+            raise DomainValidationError("O nome histórico do tópico/item não pode ser vazio.")
+        if self.evaluation_mode not in ("ANKI_FSRS", "MANUAL", "WRITTEN_SELF_REVIEW"):
             raise DomainValidationError(f"Modo de avaliação inválido: {self.evaluation_mode}")
 
     @property
     def is_promoted(self) -> bool:
-        return self.level_after > self.level_before
+        return self.level_after > self.level_before or self.stability_after > self.stability_before
 
     @property
     def is_regressed(self) -> bool:
-        return self.level_after < self.level_before
+        return self.rating == 1 or self.level_after < self.level_before
+
+    @property
+    def rating_label(self) -> str:
+        return RATING_NAMES[self.rating]
 
 
 @dataclass(slots=True)
 class KnowledgeSource:
-    """Entidade que representa um material/fonte de conhecimento associado a um ou mais Temas."""
+    """Entidade que representa um material/fonte de conhecimento local vinculado a um Nó."""
 
-    title: str = ""
-    topic_ids: tuple[UUID, ...] = field(default_factory=tuple)
-    content_type: str = "TEXT"  # TEXT, SUMMARY, BOOK_CHAPTER, PDF, DOCX
-    total_chunks: int = 0
+    owner_id: UUID
+    node_id: UUID
+    title: str
+    content_type: str = "TEXT"
     char_count: int = 0
     raw_text: str = ""
-    node_id: UUID | None = None
     id: UUID = field(default_factory=uuid4)
     created_at: date = field(default_factory=date.today)
 
-    def __init__(
-        self,
-        title: str | UUID = "",
-        topic_ids: tuple[UUID, ...] | list[UUID] | None = None,
-        content_type: str = "TEXT",
-        total_chunks: int = 0,
-        char_count: int = 0,
-        id: UUID | None = None,
-        created_at: date | None = None,
-        topic_id: UUID | None = None,
-        raw_text: str = "",
-        node_id: UUID | None = None,
-    ) -> None:
-        if isinstance(title, UUID):
-            # Compatibilidade com chamada posicional legada: KnowledgeSource(topic_id, title)
-            topic_id = title
-            resolved_title = str(topic_ids) if isinstance(topic_ids, str) else ""
-            topic_ids = None
-        else:
-            resolved_title = str(title) if title is not None else ""
-
-        self.title = resolved_title.strip()
-        self.content_type = content_type or "TEXT"
-        self.total_chunks = total_chunks if total_chunks is not None else 0
-        self.char_count = char_count if char_count is not None else 0
-        self.raw_text = raw_text.strip() if raw_text else ""
-        self.node_id = node_id
-        self.id = id if id is not None else uuid4()
-        self.created_at = created_at if created_at is not None else date.today()
-
-        resolved_topics: tuple[UUID, ...]
-        if topic_ids is not None:
-            resolved_topics = tuple(topic_ids)
-        elif topic_id is not None:
-            resolved_topics = (topic_id,)
-        elif node_id is not None:
-            resolved_topics = (node_id,)
-        else:
-            resolved_topics = ()
-
-        self.topic_ids = resolved_topics
-        self.__post_init__()
-
     def __post_init__(self) -> None:
-        # topic_ids already defaulted to (node_id,) in __init__
-
+        self.title = self.title.strip() if self.title is not None else ""
+        self.content_type = self.content_type or "TEXT"
+        self.raw_text = self.raw_text.strip() if self.raw_text else ""
         if len(self.title) < 2 or len(self.title) > 200:
             raise DomainValidationError("Título do material deve ter entre 2 e 200 caracteres.")
-        if not self.topic_ids:
-            raise DomainValidationError(
-                "Fonte de conhecimento deve estar associada a pelo menos 1 tema."
-            )
-        if len(set(self.topic_ids)) != len(self.topic_ids):
-            raise DomainValidationError("Fonte de conhecimento não pode conter temas duplicados.")
-        if self.total_chunks < 0:
-            raise DomainValidationError("total_chunks não pode ser negativo.")
         if self.char_count < 0:
             raise DomainValidationError("char_count não pode ser negativo.")
-
-    @property
-    def topic_id(self) -> UUID:
-        """Compatibilidade regressiva: retorna o primeiro tema associado."""
-        return self.topic_ids[0]
-
-
-@dataclass(slots=True)
-class KnowledgeChunk:
-    """Entidade que representa um fragmento semântico de conhecimento vetorizado."""
-
-    source_id: UUID
-    topic_id: UUID
-    chunk_index: int
-    content: str
-    embedding: tuple[float, ...] = field(default_factory=tuple)
-    token_estimate: int = 0
-    id: UUID = field(default_factory=uuid4)
-    created_at: date = field(default_factory=date.today)
-
-    def __post_init__(self) -> None:
-        self.content = self.content.strip() if self.content is not None else ""
-        if not self.content:
-            raise EmptyKnowledgeContentError("Conteúdo do chunk não pode ser vazio.")
-        if self.chunk_index < 0:
-            raise DomainValidationError("Índice do chunk não pode ser negativo.")
-        if not self.embedding:
-            raise InvalidEmbeddingError("Vetor de embedding não pode ser vazio.")
-
-
-@dataclass(slots=True, frozen=True)
-class ValidationResult:
-    """Entidade de valor representando o resultado da validação de uma questão contra a base RAG."""
-
-    is_grounded: bool
-    confidence_score: float
-    evidence_chunk_ids: tuple[UUID, ...]
-    evidence_quotes: tuple[str, ...]
-    reasoning: str
-    suggested_improvements: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        if not (0.0 <= self.confidence_score <= 1.0):
-            raise DomainValidationError("confidence_score deve estar entre 0.0 e 1.0.")
-
-
-@dataclass(slots=True)
-class TokenLedger:
-    """Entidade que controla o saldo e a retenção em duas fases de tokens do usuário."""
-
-    user_id: UUID
-    balance: int = 1000
-    held_balance: int = 0
-    id: UUID = field(default_factory=uuid4)
-    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-    def __post_init__(self) -> None:
-        if self.balance < 0:
-            raise DomainValidationError("O saldo de tokens não pode ser negativo.")
-        if self.held_balance < 0:
-            raise DomainValidationError("O saldo retido de tokens não pode ser negativo.")
-        if self.held_balance > self.balance:
-            raise DomainValidationError("O saldo retido não pode exceder o saldo total.")
-
-    @property
-    def available_balance(self) -> int:
-        return self.balance - self.held_balance
-
-    def hold(self, amount: int) -> None:
-        if amount <= 0:
-            raise DomainValidationError("A quantidade para retenção deve ser positiva.")
-        if self.available_balance < amount:
-            raise InsufficientTokensError(
-                f"Saldo insuficiente de tokens. Disponível: {self.available_balance}, "
-                f"Solicitado: {amount}"
-            )
-        self.held_balance += amount
-        self.updated_at = datetime.now(UTC)
-
-    def settle(self, hold_amount: int, actual_tokens: int) -> None:
-        if hold_amount <= 0 or actual_tokens < 0:
-            raise DomainValidationError("Valores de liquidação inválidos.")
-        if hold_amount > self.held_balance:
-            raise DomainValidationError("A retenção a liberar excede o saldo atualmente retido.")
-        self.held_balance -= hold_amount
-        self.balance = max(0, self.balance - actual_tokens)
-        self.updated_at = datetime.now(UTC)
-
-    def refund_hold(self, amount: int) -> None:
-        if amount <= 0:
-            raise DomainValidationError("A quantidade para estorno deve ser positiva.")
-        if amount > self.held_balance:
-            raise DomainValidationError("A quantidade de estorno excede o saldo retido.")
-        self.held_balance -= amount
-        self.updated_at = datetime.now(UTC)
-
-    def deposit(self, amount: int) -> None:
-        if amount <= 0:
-            raise DomainValidationError("A quantidade de depósito deve ser positiva.")
-        self.balance += amount
-        self.updated_at = datetime.now(UTC)
-
-
-@dataclass(slots=True, frozen=True)
-class TokenTransaction:
-    """Entidade indelével registrando uma movimentação financeira no ledger de tokens."""
-
-    user_id: UUID
-    transaction_type: str  # DEPOSIT, HOLD, SETTLEMENT, REFUND
-    amount: int
-    reference_id: str | None = None
-    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    id: UUID = field(default_factory=uuid4)
-
-    def __post_init__(self) -> None:
-        if self.amount < 0:
-            raise DomainValidationError("O montante da transação não pode ser negativo.")
-        if self.transaction_type not in ("DEPOSIT", "HOLD", "SETTLEMENT", "REFUND"):
-            raise DomainValidationError(f"Tipo de transação inválido: {self.transaction_type}")
-
-
-@dataclass(slots=True, frozen=True)
-class AnswerEvaluationResult:
-    """Resultado estruturado e auditável da avaliação semântica de uma resposta aberta."""
-
-    score: int
-    feedback: str
-    coverage_score: int = 100
-    accuracy_score: int = 100
-    depth_score: int = 100
-    evidence_quotes: tuple[str, ...] = ()
-    tokens_used: int = 0
-    cached_context: bool = False
-    evaluation_mode: str = "AI_TEXT"
-    transcribed_text: str | None = None
-
-    def __post_init__(self) -> None:
-        if not (0 <= self.score <= 100):
-            raise DomainValidationError("O score de avaliação deve estar entre 0 e 100.")
-        if not (0 <= self.coverage_score <= 100):
-            raise DomainValidationError("O coverage_score deve estar entre 0 e 100.")
-        if not (0 <= self.accuracy_score <= 100):
-            raise DomainValidationError("O accuracy_score deve estar entre 0 e 100.")
-        if not (0 <= self.depth_score <= 100):
-            raise DomainValidationError("O depth_score deve estar entre 0 e 100.")
-        if self.tokens_used < 0:
-            raise DomainValidationError("Tokens consumidos não podem ser negativos.")
-
-        if not self.feedback or not self.feedback.strip():
-            raise DomainValidationError("Feedback de avaliação não pode ser vazio.")
-        if self.evaluation_mode not in ("AI_TEXT", "AI_AUDIO", "MULTIAGENT_DISPUTE"):
-            raise DomainValidationError(f"Modo de avaliação inválido: {self.evaluation_mode}")
-
-
-@dataclass(slots=True, frozen=True)
-class DisputeEvaluationResult:
-    """Resultado deliberado pelo conselho multiagente na contestação de avaliação."""
-
-    status: str  # "UPHELD" ou "REJECTED"
-    revised_score: int
-    advocate_rationale: str
-    critic_rationale: str
-    arbitrator_verdict: str
-    tokens_used: int = 0
-    refund_dispute_tokens: bool = False
-
-    def __post_init__(self) -> None:
-        if self.status not in ("UPHELD", "REJECTED"):
-            raise DomainValidationError(f"Status de contestação inválido: {self.status}")
-        if not (0 <= self.revised_score <= 100):
-            raise DomainValidationError("O revised_score deve estar entre 0 e 100.")
-        if not self.advocate_rationale or not self.advocate_rationale.strip():
-            raise DomainValidationError("O parecer do advogado não pode ser vazio.")
-        if not self.critic_rationale or not self.critic_rationale.strip():
-            raise DomainValidationError("O parecer do crítico não pode ser vazio.")
-        if not self.arbitrator_verdict or not self.arbitrator_verdict.strip():
-            raise DomainValidationError("O veredito do árbitro não pode ser vazio.")
-        if self.tokens_used < 0:
-            raise DomainValidationError("Tokens consumidos não podem ser negativos.")
 
 
 # --- Árvore de Estudos RPG & Grafo de Aprendizado ---
@@ -758,7 +544,7 @@ class StudyEdge:
         if self.source_node_id == self.target_node_id:
             raise SelfReferencingEdgeError("Um nó não pode ter dependência de si mesmo.")
         if self.required_level < 1:
-            raise ValueError("required_level deve ser maior ou igual a 1")
+            raise DomainValidationError("required_level deve ser maior ou igual a 1.")
 
 
 @dataclass(slots=True)

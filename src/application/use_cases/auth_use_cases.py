@@ -1,3 +1,5 @@
+"""Casos de uso de Autenticação via Google OAuth2 / OIDC e Gestão de Conta (LGPD)."""
+
 import logging
 from uuid import UUID
 
@@ -7,14 +9,12 @@ from src.application.dto.auth_dto import (
     GoogleUserInfoDTO,
     UserDTO,
 )
-from src.application.dto.subject_dto import SubjectDTO
 from src.application.ports.auth import IGoogleAuthClient, ISessionTokenService
-from src.application.ports.repositories import ISubjectRepository, IUserRepository
+from src.application.ports.repositories import IUserRepository
 from src.domain.entities import User
 from src.domain.exceptions import (
     DomainValidationError,
     EntityNotFoundError,
-    ResourceOwnershipError,
     UnauthorizedError,
 )
 
@@ -35,6 +35,7 @@ class AuthenticateWithGoogleUseCase:
         self._token_service = token_service
 
     def execute(self, input_dto: GoogleAuthInputDTO) -> AuthResultDTO:
+        """Valida o código/token Google, sincroniza o usuário e emite token de sessão."""
         user_info: GoogleUserInfoDTO
         if input_dto.code:
             user_info = self._google_client.exchange_code_for_user_info(
@@ -48,16 +49,13 @@ class AuthenticateWithGoogleUseCase:
                 "Código ou ID Token do Google é obrigatório para autenticação."
             )
 
-        # Localiza por google_sub ou email
         user = self._user_repo.get_by_google_sub(user_info.sub)
         is_new_user = False
 
         if user is None:
-            # Tenta vincular por e-mail caso exista
             user = self._user_repo.get_by_email(user_info.email)
 
         if user is None:
-            # JIT Provisioning de novo usuário
             user = User(
                 google_sub=user_info.sub,
                 email=user_info.email,
@@ -67,7 +65,6 @@ class AuthenticateWithGoogleUseCase:
             self._user_repo.save(user)
             is_new_user = True
         else:
-            # Sincronização de perfil para usuário existente
             changed = False
             if user.google_sub != user_info.sub:
                 user.google_sub = user_info.sub
@@ -108,6 +105,7 @@ class GetCurrentUserUseCase:
         self._user_repo = user_repo
 
     def execute(self, token: str) -> UserDTO:
+        """Decifra o token de sessão e retorna o perfil resumido do estudante."""
         payload = self._token_service.verify_session_token(token)
         if payload is None:
             raise UnauthorizedError("Sessão inválida ou expirada.")
@@ -126,26 +124,22 @@ class GetCurrentUserUseCase:
 
 
 class LogoutUseCase:
-    """Caso de uso para invalidação e encerramento de sessão."""
+    """Caso de uso para encerramento de sessão."""
 
     def __init__(self, token_service: ISessionTokenService) -> None:
         self._token_service = token_service
 
     def execute(self, token: str) -> None:
-        # Em tokens stateless AES-256-GCM, o logout primário consiste na
-        # exclusão do cookie de sessão no cliente.
-        # Hook para eventual lista de revogação imediata
-        pass
+        """Encerra a sessão stateless (remoção primária do cookie ocorre na camada web)."""
+        _ = token
 
 
 class DeleteAccountUseCase:
-    """Caso de uso para exclusão de conta e dados pessoais (LGPD Art. 18 / Google Play Data Safety).
+    """Caso de uso para exclusão de conta e dados pessoais (LGPD Art. 18).
 
-    Valida a existência do usuário e comanda a exclusão física da conta no repositório.
-    Como o banco está configurado com ON DELETE SET NULL em review_audit_logs e study_events
-    e CASCADE em subjects e user_question_progress, a exclusão remove integralmente os dados
-    pessoais e cadastros mantendo os registros históricos anonimizados para estatísticas
-    agregadas sob o Art. 16, IV da LGPD.
+    A exclusão em cascata remove baralhos, flashcards, árvores, perguntas, progressos
+    e materiais de conhecimento, mantendo os logs de auditoria anonimizados
+    (user_id = NULL) para estatísticas agregadas sob o Art. 16, IV da LGPD.
     """
 
     def __init__(
@@ -157,6 +151,7 @@ class DeleteAccountUseCase:
         self._session_token_service = session_token_service
 
     def execute(self, user_id: UUID) -> None:
+        """Exclui fisicamente a conta do estudante autenticado."""
         user = self._user_repo.get_by_id(user_id)
         if user is None:
             raise EntityNotFoundError("Usuário não encontrado.")
@@ -168,31 +163,4 @@ class DeleteAccountUseCase:
                 "event": "account_deleted",
                 "user_id": str(user_id),
             },
-        )
-
-
-class ToggleSubjectPublicUseCase:
-    """Caso de uso para o proprietário alternar a visibilidade pública de sua matéria."""
-
-    def __init__(self, subject_repo: ISubjectRepository) -> None:
-        self._subject_repo = subject_repo
-
-    def execute(self, user_id: UUID, subject_id: UUID, is_public: bool) -> SubjectDTO:
-        subject = self._subject_repo.get_by_id(subject_id)
-        if subject is None:
-            raise EntityNotFoundError("Matéria não encontrada.")
-
-        if not subject.can_be_edited_by(user_id):
-            raise ResourceOwnershipError("Você não tem permissão para alterar esta matéria.")
-
-        subject.is_public = is_public
-        self._subject_repo.save(subject)
-
-        return SubjectDTO(
-            id=subject.id,
-            name=subject.name,
-            owner_id=subject.owner_id,
-            is_public=subject.is_public,
-            is_owner=True,
-            created_at=subject.created_at,
         )

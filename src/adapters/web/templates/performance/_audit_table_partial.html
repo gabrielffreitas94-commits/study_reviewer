@@ -1,75 +1,60 @@
 <div class="overflow-x-auto">
-    <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left text-sm">
-        <caption class="sr-only">Histórico de revisões realizadas com dados congelados por auditoria</caption>
-        <thead class="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+    <table class="min-w-full divide-y divide-[#785a28]/40 text-left text-sm">
+        <caption class="sr-only">Histórico de revisões FSRS-4.5 com snapshots congelados</caption>
+        <thead class="bg-[#1c1612] text-xs font-cinzel font-semibold text-[#a39276] uppercase tracking-wider">
             <tr>
                 <th scope="col" class="px-4 py-3">Data</th>
-                <th scope="col" class="px-4 py-3">Matéria Histórica</th>
-                <th scope="col" class="px-4 py-3">Tema Histórico</th>
-                <th scope="col" class="px-4 py-3 text-center">Nota</th>
-                <th scope="col" class="px-4 py-3 text-center">Evolução SRS</th>
-                <th scope="col" class="px-4 py-3 text-center">Modo</th>
+                <th scope="col" class="px-4 py-3">Tipo</th>
+                <th scope="col" class="px-4 py-3">Coleção / Baralho</th>
+                <th scope="col" class="px-4 py-3">Tópico / Frente</th>
+                <th scope="col" class="px-4 py-3 text-center">Nota FSRS</th>
+                <th scope="col" class="px-4 py-3 text-center">Transição</th>
+                <th scope="col" class="px-4 py-3 text-center">Estabilidade</th>
             </tr>
         </thead>
-        <tbody class="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-            {% if logs.items %}
-                {% for log in logs.items %}
-                <tr class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
-                    <td class="px-4 py-3 whitespace-nowrap text-slate-700 dark:text-slate-300 font-mono text-xs">
+        <tbody class="divide-y divide-[#785a28]/20 bg-[#14100d]">
+            {% if audit_logs.items %}
+                {% for log in audit_logs.items %}
+                <tr class="hover:bg-[#1c1612]/60 transition-colors">
+                    <td class="px-4 py-3 whitespace-nowrap text-[#a39276] font-mono text-xs">
                         {{ log.review_date.strftime('%d/%m/%Y') }}
                     </td>
-                    <td class="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                        <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                            {{ log.historical_subject_name }}
+                    <td class="px-4 py-3 whitespace-nowrap">
+                        <span class="px-2 py-0.5 rounded text-[11px] font-cinzel font-bold {% if log.item_type == 'FLASHCARD' %}bg-sky-950/60 border border-sky-700/60 text-sky-300{% else %}bg-amber-950/60 border border-amber-700/60 text-amber-300{% endif %}">
+                            {{ '🃏 Card' if log.item_type == 'FLASHCARD' else '🔥 Questão' }}
                         </span>
                     </td>
-                    <td class="px-4 py-3 text-slate-600 dark:text-slate-400">
+                    <td class="px-4 py-3 font-medium text-[#f5ebd6]">
+                        {{ log.historical_collection_name }}
+                    </td>
+                    <td class="px-4 py-3 text-[#a39276] max-w-xs truncate">
                         {{ log.historical_topic_name }}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-center">
-                        {% if log.score == 100 %}
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                            100%
-                        </span>
+                        {% if log.rating == 1 %}
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold bg-rose-950/70 border border-rose-700 text-rose-300">1 · Errei</span>
+                        {% elif log.rating == 2 %}
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-950/70 border border-amber-700 text-amber-300">2 · Difícil</span>
+                        {% elif log.rating == 3 %}
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold bg-[#251c14] border border-[#c89b3c] text-[#f0c869]">3 · Bom</span>
                         {% else %}
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                            {{ log.score }}%
-                        </span>
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-950/70 border border-emerald-700 text-emerald-300">4 · Fácil</span>
                         {% endif %}
                     </td>
-                    <td class="px-4 py-3 whitespace-nowrap text-center">
-                        <div class="inline-flex items-center space-x-1.5 text-xs font-mono">
-                            <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium">
-                                N{{ log.level_before }}
-                            </span>
-                            <span class="text-slate-400" aria-hidden="true">→</span>
-                            {% if log.is_promoted %}
-                            <span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold" title="Promovido de nível">
-                                N{{ log.level_after }} ↑
-                            </span>
-                            {% elif log.is_regressed %}
-                            <span class="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold" title="Regredido por penalidade">
-                                N{{ log.level_after }} ↓
-                            </span>
-                            {% else %}
-                            <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium" title="Nível mantido">
-                                N{{ log.level_after }} =
-                            </span>
-                            {% endif %}
-                        </div>
+                    <td class="px-4 py-3 whitespace-nowrap text-center font-mono text-xs text-[#f5ebd6]">
+                        <span>{{ log.state_before }}</span>
+                        <span class="text-[#c89b3c]">→</span>
+                        <span>{{ log.state_after }}</span>
                     </td>
-                    <td class="px-4 py-3 whitespace-nowrap text-center text-xs text-slate-500 dark:text-slate-400">
-                        {{ log.evaluation_mode }}
+                    <td class="px-4 py-3 whitespace-nowrap text-center font-mono text-xs text-[#f0c869]">
+                        {{ log.stability_after | round(1) }}d
                     </td>
                 </tr>
                 {% endfor %}
             {% else %}
                 <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        <div class="flex flex-col items-center justify-center space-y-2">
-                            <span class="text-2xl" aria-hidden="true">📋</span>
-                            <p class="font-medium">Nenhum registro de revisão encontrado para este filtro.</p>
-                        </div>
+                    <td colspan="7" class="px-4 py-8 text-center text-[#a39276] font-tome">
+                        Nenhum registro de revisão FSRS encontrado para este filtro.
                     </td>
                 </tr>
             {% endif %}
@@ -77,43 +62,33 @@
     </table>
 </div>
 
-<!-- Controles de Paginação Acessíveis e Reativos -->
-{% if logs.total_pages > 1 %}
-<div class="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+{% if audit_logs.total_pages > 1 %}
+<div class="px-4 py-3 border-t border-[#785a28]/40 flex items-center justify-between text-xs text-[#a39276]">
     <div>
-        <span>Página <strong>{{ logs.page }}</strong> de <strong>{{ logs.total_pages }}</strong> (Total: {{ logs.total_items }} revisões)</span>
+        Página <strong class="text-[#f5ebd6]">{{ audit_logs.page }}</strong> de <strong class="text-[#f5ebd6]">{{ audit_logs.total_pages }}</strong> ({{ audit_logs.total_items }} revisões)
     </div>
     <div class="flex items-center space-x-2">
-        {% if logs.page > 1 %}
+        {% if audit_logs.page > 1 %}
         <button
             type="button"
-            hx-get="/performance/audit-logs?page={{ logs.page - 1 }}&page_size={{ logs.page_size }}{% if selected_subject_id %}&subject_id={{ selected_subject_id }}{% endif %}"
+            hx-get="/performance/audit-logs?page={{ audit_logs.page - 1 }}&page_size={{ audit_logs.page_size }}{% if filter_item_type %}&item_type={{ filter_item_type }}{% endif %}"
             hx-target="#audit-table-container"
             hx-swap="innerHTML"
-            class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium transition-colors focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            class="rpg-btn-bronze text-xs px-3 py-1"
         >
             ← Anterior
         </button>
-        {% else %}
-        <span class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed">
-            ← Anterior
-        </span>
         {% endif %}
-
-        {% if logs.page < logs.total_pages %}
+        {% if audit_logs.page < audit_logs.total_pages %}
         <button
             type="button"
-            hx-get="/performance/audit-logs?page={{ logs.page + 1 }}&page_size={{ logs.page_size }}{% if selected_subject_id %}&subject_id={{ selected_subject_id }}{% endif %}"
+            hx-get="/performance/audit-logs?page={{ audit_logs.page + 1 }}&page_size={{ audit_logs.page_size }}{% if filter_item_type %}&item_type={{ filter_item_type }}{% endif %}"
             hx-target="#audit-table-container"
             hx-swap="innerHTML"
-            class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium transition-colors focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            class="rpg-btn-bronze text-xs px-3 py-1"
         >
             Próxima →
         </button>
-        {% else %}
-        <span class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed">
-            Próxima →
-        </span>
         {% endif %}
     </div>
 </div>

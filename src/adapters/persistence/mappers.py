@@ -1,40 +1,74 @@
+"""Mappers entre modelos ORM SQLAlchemy e entidades de domínio (Camada 3 - Adaptadores)."""
+
 from datetime import UTC, datetime
-from uuid import UUID
+from typing import Any
 
 from src.adapters.persistence.models import (
+    DeckModel,
     FlashcardModel,
-    KnowledgeChunkModel,
     KnowledgeSourceModel,
-    PoolSessionModel,
     QuestionModel,
     ReviewAuditLogModel,
     StudyEdgeModel,
     StudyMapModel,
     StudyNodeModel,
-    SubjectModel,
-    TokenLedgerModel,
-    TokenTransactionModel,
-    TopicModel,
     UserModel,
     UserQuestionProgressModel,
 )
 from src.domain.entities import (
+    Deck,
     Flashcard,
-    FlashcardPoolSession,
-    KnowledgeChunk,
     KnowledgeSource,
+    MediaItem,
     Question,
     ReviewAuditLog,
     StudyEdge,
     StudyMap,
     StudyNode,
-    Subject,
-    TokenLedger,
-    TokenTransaction,
-    Topic,
     User,
     UserQuestionProgress,
 )
+
+
+def _ensure_utc(dt: datetime | None) -> datetime:
+    """Garante que datetimes lidos do SQLite/Postgres tenham tzinfo UTC."""
+    if dt is None:
+        return datetime.now(UTC)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _ensure_utc_opt(dt: datetime | None) -> datetime | None:
+    return _ensure_utc(dt) if dt is not None else None
+
+
+def _media_from_json(raw: list[dict[str, Any]] | None) -> tuple[MediaItem, ...]:
+    if not raw:
+        return ()
+    return tuple(
+        MediaItem(
+            key=str(item["key"]),
+            media_type=str(item["media_type"]),
+            mime_type=str(item["mime_type"]),
+            filename=str(item["filename"]),
+            size_bytes=int(item["size_bytes"]),
+        )
+        for item in raw
+    )
+
+
+def _media_to_json(items: tuple[MediaItem, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "key": m.key,
+            "media_type": m.media_type,
+            "mime_type": m.mime_type,
+            "filename": m.filename,
+            "size_bytes": m.size_bytes,
+        }
+        for m in items
+    ]
 
 
 class UserMapper:
@@ -63,129 +97,107 @@ class UserMapper:
         )
 
 
-class SubjectMapper:
-    """Conversor para Matéria."""
+class DeckMapper:
+    """Conversor para Baralho e Sub-baralho."""
 
     @staticmethod
-    def to_domain(model: SubjectModel) -> Subject:
-        return Subject(
+    def to_domain(model: DeckModel) -> Deck:
+        return Deck(
             id=model.id,
-            name=model.name,
             owner_id=model.owner_id,
-            is_public=model.is_public,
-            created_at=model.created_at,
-        )
-
-    @staticmethod
-    def to_model(entity: Subject) -> SubjectModel:
-        return SubjectModel(
-            id=entity.id,
-            name=entity.name,
-            owner_id=entity.owner_id,
-            is_public=entity.is_public,
-            created_at=entity.created_at,
-        )
-
-
-class TopicMapper:
-    """Conversor para Tema."""
-
-    @staticmethod
-    def to_domain(model: TopicModel) -> Topic:
-        return Topic(
-            id=model.id,
-            subject_id=model.subject_id,
+            parent_id=model.parent_id,
             name=model.name,
-            created_at=model.created_at,
+            description=model.description,
+            new_cards_per_day=model.new_cards_per_day,
+            max_reviews_per_day=model.max_reviews_per_day,
+            desired_retention=model.desired_retention,
+            learning_steps=model.learning_steps,
+            relearning_steps=model.relearning_steps,
+            created_at=_ensure_utc(model.created_at),
+            updated_at=_ensure_utc(model.updated_at),
         )
 
     @staticmethod
-    def to_model(entity: Topic) -> TopicModel:
-        return TopicModel(
+    def to_model(entity: Deck) -> DeckModel:
+        return DeckModel(
             id=entity.id,
-            subject_id=entity.subject_id,
+            owner_id=entity.owner_id,
+            parent_id=entity.parent_id,
             name=entity.name,
-            created_at=entity.created_at,
+            description=entity.description,
+            new_cards_per_day=entity.new_cards_per_day,
+            max_reviews_per_day=entity.max_reviews_per_day,
+            desired_retention=entity.desired_retention,
+            learning_steps=entity.learning_steps,
+            relearning_steps=entity.relearning_steps,
+            created_at=_ensure_utc(entity.created_at),
+            updated_at=_ensure_utc(entity.updated_at),
         )
 
 
 class FlashcardMapper:
-    """Conversor para Flashcard (ADR-004)."""
+    """Conversor para Flashcard FSRS com mídias."""
 
     @staticmethod
     def to_domain(model: FlashcardModel) -> Flashcard:
-        topic_ids = tuple(t.id for t in model.topics) if model.topics else ()
         return Flashcard(
             id=model.id,
-            topic_ids=topic_ids,
-            front=str(model.front),
-            back=str(model.back),
-            position=model.position,
-            created_at=model.created_at,
+            deck_id=model.deck_id,
+            owner_id=model.owner_id,
+            front_text=model.front_text,
+            back_text=model.back_text,
+            front_media=_media_from_json(model.front_media),
+            back_media=_media_from_json(model.back_media),
+            tags=tuple(model.tags or ()),
+            autoplay_audio=bool(model.autoplay_audio),
+            is_suspended=bool(model.is_suspended),
+            state=model.state,
+            stability=float(model.stability),
+            difficulty=float(model.difficulty),
+            due_at=_ensure_utc(model.due_at),
+            last_reviewed_at=_ensure_utc_opt(model.last_reviewed_at),
+            reps=int(model.reps),
+            lapses=int(model.lapses),
+            step_index=int(model.step_index),
+            created_at=_ensure_utc(model.created_at),
+            updated_at=_ensure_utc(model.updated_at),
         )
 
     @staticmethod
     def to_model(entity: Flashcard) -> FlashcardModel:
         return FlashcardModel(
             id=entity.id,
-            front=entity.front,
-            back=entity.back,
-            position=entity.position,
-            created_at=entity.created_at,
-        )
-
-
-class SessionMapper:
-    """Conversor para Sessão de Estudo."""
-
-    @staticmethod
-    def to_domain(model: PoolSessionModel) -> FlashcardPoolSession:
-        queue = [UUID(str(uid)) for uid in model.card_queue] if model.card_queue else []
-        return FlashcardPoolSession(
-            id=model.id,
-            user_id=model.user_id,
-            subject_id_filter=model.subject_id_filter,
-            topic_id_filter=model.topic_id_filter,
-            current_position=model.current_position,
-            round_number=model.round_number,
-            is_active=model.is_active,
-            updated_at=model.updated_at,
-            current_index=model.current_index,
-            card_queue=queue,
-        )
-
-    @staticmethod
-    def to_model(entity: FlashcardPoolSession) -> PoolSessionModel:
-        return PoolSessionModel(
-            id=entity.id,
-            user_id=entity.user_id,
-            subject_id_filter=entity.subject_id_filter,
-            topic_id_filter=entity.topic_id_filter,
-            current_position=entity.current_position,
-            round_number=entity.round_number,
-            is_active=entity.is_active,
-            updated_at=entity.updated_at,
-            current_index=entity.current_index,
-            card_queue=[str(cid) for cid in entity.card_queue],
+            deck_id=entity.deck_id,
+            owner_id=entity.owner_id,
+            front_text=entity.front_text,
+            back_text=entity.back_text,
+            front_media=_media_to_json(entity.front_media),
+            back_media=_media_to_json(entity.back_media),
+            tags=list(entity.tags),
+            autoplay_audio=entity.autoplay_audio,
+            is_suspended=entity.is_suspended,
+            state=entity.state,
+            stability=entity.stability,
+            difficulty=entity.difficulty,
+            due_at=_ensure_utc(entity.due_at),
+            last_reviewed_at=_ensure_utc_opt(entity.last_reviewed_at),
+            reps=entity.reps,
+            lapses=entity.lapses,
+            step_index=entity.step_index,
+            created_at=_ensure_utc(entity.created_at),
+            updated_at=_ensure_utc(entity.updated_at),
         )
 
 
 class QuestionMapper:
-    """Conversor para Pergunta Aberta (Sprint 03 / N:N)."""
+    """Conversor para Pergunta Aberta."""
 
     @staticmethod
     def to_domain(model: QuestionModel) -> Question:
-        topic_ids = tuple(t.id for t in model.topics) if getattr(model, "topics", None) else ()
-        tid = getattr(model, "topic_id", None)
-        if not topic_ids and tid is not None:
-            topic_ids = (tid,)
-        node_id = getattr(model, "node_id", None)
-        if not topic_ids and node_id is not None:
-            topic_ids = (node_id,)
         return Question(
             id=model.id,
-            topic_ids=topic_ids,
-            node_id=node_id,
+            owner_id=model.owner_id,
+            node_id=model.node_id,
             prompt=str(model.prompt),
             expected_answer=str(model.expected_answer),
             created_at=model.created_at,
@@ -193,14 +205,9 @@ class QuestionMapper:
 
     @staticmethod
     def to_model(entity: Question) -> QuestionModel:
-        topic_id = None
-        if entity.topic_ids:
-            real_topics = [tid for tid in entity.topic_ids if tid != entity.node_id]
-            if real_topics:
-                topic_id = real_topics[0]
         return QuestionModel(
             id=entity.id,
-            topic_id=topic_id,
+            owner_id=entity.owner_id,
             node_id=entity.node_id,
             prompt=entity.prompt,
             expected_answer=entity.expected_answer,
@@ -209,7 +216,7 @@ class QuestionMapper:
 
 
 class QuestionProgressMapper:
-    """Conversor para Progresso de Pergunta Aberta (Sprint 03)."""
+    """Conversor para Progresso FSRS de Pergunta Aberta."""
 
     @staticmethod
     def to_domain(model: UserQuestionProgressModel) -> UserQuestionProgress:
@@ -217,9 +224,14 @@ class QuestionProgressMapper:
             id=model.id,
             user_id=model.user_id,
             question_id=model.question_id,
-            current_level=model.current_level,
-            next_review_date=model.next_review_date,
-            last_reviewed_at=model.last_reviewed_at,
+            state=model.state,
+            stability=float(model.stability),
+            difficulty=float(model.difficulty),
+            due_at=_ensure_utc(model.due_at),
+            last_reviewed_at=_ensure_utc_opt(model.last_reviewed_at),
+            reps=int(model.reps),
+            lapses=int(model.lapses),
+            step_index=int(model.step_index),
         )
 
     @staticmethod
@@ -228,33 +240,52 @@ class QuestionProgressMapper:
             id=entity.id,
             user_id=entity.user_id,
             question_id=entity.question_id,
-            current_level=entity.current_level,
-            next_review_date=entity.next_review_date,
-            last_reviewed_at=entity.last_reviewed_at,
+            state=entity.state,
+            stability=entity.stability,
+            difficulty=entity.difficulty,
+            due_at=_ensure_utc(entity.due_at),
+            last_reviewed_at=_ensure_utc_opt(entity.last_reviewed_at),
+            reps=entity.reps,
+            lapses=entity.lapses,
+            step_index=entity.step_index,
         )
 
 
 class ReviewAuditLogMapper:
-    """Conversor para Trilha de Auditoria Histórica (Sprint 04)."""
+    """Conversor para Trilha de Auditoria Histórica FSRS."""
 
     @staticmethod
     def to_domain(model: ReviewAuditLogModel) -> ReviewAuditLog:
         return ReviewAuditLog(
             id=model.id,
             user_id=model.user_id,
+            item_type=model.item_type,
+            flashcard_id=model.flashcard_id,
             question_id=model.question_id,
-            subject_id=model.subject_id,
-            topic_id=model.topic_id,
-            historical_subject_name=model.historical_subject_name,
+            deck_id=model.deck_id,
+            map_id=model.map_id,
+            node_id=model.node_id,
+            historical_collection_name=model.historical_collection_name,
             historical_topic_name=model.historical_topic_name,
             review_date=model.review_date,
-            score=model.score,
-            level_before=model.level_before,
-            level_after=model.level_after,
+            rating=int(model.rating),
+            state_before=model.state_before,
+            state_after=model.state_after,
+            stability_before=float(model.stability_before),
+            stability_after=float(model.stability_after),
+            difficulty_before=float(model.difficulty_before),
+            difficulty_after=float(model.difficulty_after),
+            due_before=_ensure_utc(model.due_before),
+            due_after=_ensure_utc(model.due_after),
+            reps_before=int(model.reps_before),
+            lapses_before=int(model.lapses_before),
+            step_before=int(model.step_before),
+            level_before=int(model.level_before),
+            level_after=int(model.level_after),
             evaluation_mode=model.evaluation_mode,
-            logged_at=model.logged_at,
             student_answer=model.student_answer,
-            ai_feedback=model.ai_feedback,
+            is_undone=bool(model.is_undone),
+            logged_at=_ensure_utc_opt(model.logged_at),
         )
 
     @staticmethod
@@ -262,140 +293,62 @@ class ReviewAuditLogMapper:
         return ReviewAuditLogModel(
             id=entity.id,
             user_id=entity.user_id,
+            item_type=entity.item_type,
+            flashcard_id=entity.flashcard_id,
             question_id=entity.question_id,
-            subject_id=entity.subject_id,
-            topic_id=entity.topic_id,
-            historical_subject_name=entity.historical_subject_name,
+            deck_id=entity.deck_id,
+            map_id=entity.map_id,
+            node_id=entity.node_id,
+            historical_collection_name=entity.historical_collection_name,
             historical_topic_name=entity.historical_topic_name,
             review_date=entity.review_date,
-            score=entity.score,
+            rating=entity.rating,
+            state_before=entity.state_before,
+            state_after=entity.state_after,
+            stability_before=entity.stability_before,
+            stability_after=entity.stability_after,
+            difficulty_before=entity.difficulty_before,
+            difficulty_after=entity.difficulty_after,
+            due_before=_ensure_utc(entity.due_before),
+            due_after=_ensure_utc(entity.due_after),
+            reps_before=entity.reps_before,
+            lapses_before=entity.lapses_before,
+            step_before=entity.step_before,
             level_before=entity.level_before,
             level_after=entity.level_after,
             evaluation_mode=entity.evaluation_mode,
-            logged_at=entity.logged_at or datetime.now(UTC),
             student_answer=entity.student_answer,
-            ai_feedback=entity.ai_feedback,
+            is_undone=entity.is_undone,
+            logged_at=_ensure_utc(entity.logged_at) if entity.logged_at else datetime.now(UTC),
         )
 
 
 class KnowledgeSourceMapper:
-    """Conversor para Fonte de Conhecimento (Sprint 07/N:N)."""
+    """Conversor para Fonte de Conhecimento vinculada ao Nó."""
 
     @staticmethod
     def to_domain(model: KnowledgeSourceModel) -> KnowledgeSource:
-        topic_ids = tuple(t.id for t in model.topics) if getattr(model, "topics", None) else ()
-        tid = getattr(model, "topic_id", None)
-        if not topic_ids and tid is not None:
-            topic_ids = (tid,)
-        node_id = getattr(model, "node_id", None)
-        if not topic_ids and node_id is not None:
-            topic_ids = (node_id,)
         return KnowledgeSource(
             id=model.id,
+            owner_id=model.owner_id,
+            node_id=model.node_id,
             title=model.title,
-            topic_ids=topic_ids,
-            node_id=node_id,
-            raw_text=getattr(model, "raw_text", "") or "",
             content_type=model.content_type,
-            total_chunks=model.total_chunks,
-            char_count=model.char_count,
+            char_count=int(model.char_count),
+            raw_text=model.raw_text or "",
             created_at=model.created_at,
         )
 
     @staticmethod
     def to_model(entity: KnowledgeSource) -> KnowledgeSourceModel:
-        topic_id = None
-        if entity.topic_ids:
-            real_topics = [tid for tid in entity.topic_ids if tid != entity.node_id]
-            if real_topics:
-                topic_id = real_topics[0]
         return KnowledgeSourceModel(
             id=entity.id,
-            topic_id=topic_id,
+            owner_id=entity.owner_id,
             node_id=entity.node_id,
             title=entity.title,
             content_type=entity.content_type,
-            total_chunks=entity.total_chunks,
             char_count=entity.char_count,
             raw_text=entity.raw_text,
-            created_at=entity.created_at,
-        )
-
-
-class KnowledgeChunkMapper:
-    """Conversor para Fragmento de Conhecimento Vetorizado (Sprint 07)."""
-
-    @staticmethod
-    def to_domain(model: KnowledgeChunkModel) -> KnowledgeChunk:
-        return KnowledgeChunk(
-            id=model.id,
-            source_id=model.source_id,
-            topic_id=model.topic_id or model.source_id,
-            chunk_index=model.chunk_index,
-            content=model.content,
-            embedding=tuple(model.embedding),
-            token_estimate=model.token_estimate,
-            created_at=model.created_at,
-        )
-
-    @staticmethod
-    def to_model(entity: KnowledgeChunk) -> KnowledgeChunkModel:
-        return KnowledgeChunkModel(
-            id=entity.id,
-            source_id=entity.source_id,
-            topic_id=entity.topic_id,
-            chunk_index=entity.chunk_index,
-            content=entity.content,
-            embedding=list(entity.embedding),
-            token_estimate=entity.token_estimate,
-            created_at=entity.created_at,
-        )
-
-
-class TokenLedgerMapper:
-    """Conversor para Saldo/Ledger de Tokens (Sprint 08)."""
-
-    @staticmethod
-    def to_domain(model: TokenLedgerModel) -> TokenLedger:
-        return TokenLedger(
-            user_id=model.user_id,
-            balance=model.balance,
-            held_balance=model.held_balance,
-            updated_at=model.updated_at,
-        )
-
-    @staticmethod
-    def to_model(entity: TokenLedger) -> TokenLedgerModel:
-        return TokenLedgerModel(
-            user_id=entity.user_id,
-            balance=entity.balance,
-            held_balance=entity.held_balance,
-            updated_at=entity.updated_at,
-        )
-
-
-class TokenTransactionMapper:
-    """Conversor para Transação de Tokens (Sprint 08)."""
-
-    @staticmethod
-    def to_domain(model: TokenTransactionModel) -> TokenTransaction:
-        return TokenTransaction(
-            id=model.id,
-            user_id=model.user_id,
-            transaction_type=model.transaction_type,
-            amount=model.amount,
-            reference_id=model.reference_id,
-            created_at=model.created_at,
-        )
-
-    @staticmethod
-    def to_model(entity: TokenTransaction) -> TokenTransactionModel:
-        return TokenTransactionModel(
-            id=entity.id,
-            user_id=entity.user_id,
-            transaction_type=entity.transaction_type,
-            amount=entity.amount,
-            reference_id=entity.reference_id,
             created_at=entity.created_at,
         )
 
@@ -412,8 +365,8 @@ class StudyMapMapper:
             description=model.description,
             is_public=model.is_public,
             parent_node_id=model.parent_node_id,
-            created_at=model.created_at,
-            updated_at=model.updated_at,
+            created_at=_ensure_utc(model.created_at),
+            updated_at=_ensure_utc(model.updated_at),
         )
 
     @staticmethod
@@ -425,8 +378,8 @@ class StudyMapMapper:
             description=entity.description,
             is_public=entity.is_public,
             parent_node_id=entity.parent_node_id,
-            created_at=entity.created_at,
-            updated_at=entity.updated_at,
+            created_at=_ensure_utc(entity.created_at),
+            updated_at=_ensure_utc(entity.updated_at),
         )
 
 
@@ -440,12 +393,12 @@ class StudyNodeMapper:
             map_id=model.map_id,
             title=model.title,
             description=model.description,
-            theory_content=getattr(model, "theory_content", "") or "",
-            pos_x=model.pos_x,
-            pos_y=model.pos_y,
+            theory_content=model.theory_content or "",
+            pos_x=float(model.pos_x),
+            pos_y=float(model.pos_y),
             icon=model.icon,
-            created_at=model.created_at,
-            updated_at=model.updated_at,
+            created_at=_ensure_utc(model.created_at),
+            updated_at=_ensure_utc(model.updated_at),
         )
 
     @staticmethod
@@ -459,8 +412,8 @@ class StudyNodeMapper:
             pos_x=entity.pos_x,
             pos_y=entity.pos_y,
             icon=entity.icon,
-            created_at=entity.created_at,
-            updated_at=entity.updated_at,
+            created_at=_ensure_utc(entity.created_at),
+            updated_at=_ensure_utc(entity.updated_at),
         )
 
 
@@ -474,8 +427,8 @@ class StudyEdgeMapper:
             map_id=model.map_id,
             source_node_id=model.source_node_id,
             target_node_id=model.target_node_id,
-            required_level=getattr(model, "required_level", 1) or 1,
-            created_at=model.created_at,
+            required_level=int(model.required_level) if model.required_level is not None else 1,
+            created_at=_ensure_utc(model.created_at),
         )
 
     @staticmethod
@@ -486,5 +439,5 @@ class StudyEdgeMapper:
             source_node_id=entity.source_node_id,
             target_node_id=entity.target_node_id,
             required_level=entity.required_level,
-            created_at=entity.created_at,
+            created_at=_ensure_utc(entity.created_at),
         )

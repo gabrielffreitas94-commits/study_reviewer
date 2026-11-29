@@ -1,3 +1,5 @@
+"""Controladores REST de Autenticação Google OAuth2 / OIDC e Exclusão de Conta (LGPD)."""
+
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -27,6 +29,8 @@ api_auth_router = APIRouter(prefix="/api/v1/auth", tags=["API Auth"])
 
 
 class GoogleAuthApiRequest(BaseModel):
+    """Requisição de troca de Authorization Code ou ID Token Google por sessão."""
+
     code: str | None = Field(default=None, description="Authorization code do Google OAuth2")
     id_token: str | None = Field(default=None, description="ID Token JWT emitido pelo Google")
     redirect_uri: str = Field(
@@ -35,12 +39,16 @@ class GoogleAuthApiRequest(BaseModel):
 
 
 class AuthTokenResponse(BaseModel):
+    """Resposta com token de sessão criptografado e perfil resumido do estudante."""
+
     access_token: str
     token_type: str = "bearer"  # noqa: S105
     user: UserDTO
 
 
 class MessageResponse(BaseModel):
+    """Envelope padronizado de confirmação textual."""
+
     message: str
 
 
@@ -51,7 +59,7 @@ def authenticate_google_api(
     google_client: IGoogleAuthClient = Depends(get_google_client),
     session_service: ISessionTokenService = Depends(get_session_service),
 ) -> AuthTokenResponse:
-    """Autentica cliente mobile/externo via Google OAuth2/OIDC e emite Bearer Token."""
+    """Autentica cliente via Google OAuth2/OIDC e emite Bearer Token."""
     user_repo = SqlAlchemyUserRepository(db)
     use_case = AuthenticateWithGoogleUseCase(
         google_client=google_client,
@@ -67,6 +75,7 @@ def authenticate_google_api(
                 redirect_uri=payload.redirect_uri or settings.GOOGLE_REDIRECT_URI,
             )
         )
+        db.commit()
         user = user_repo.get_by_id(result.user_id)
         if user is None:
             raise UnauthorizedError("Usuário não encontrado após provisionamento.")
@@ -83,17 +92,20 @@ def authenticate_google_api(
             ),
         )
     except UnauthorizedError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
     except DomainException as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
     except Exception as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Falha na autenticação com Google: {exc}",
@@ -104,7 +116,7 @@ def authenticate_google_api(
 def get_me_api(
     current_user: User = Depends(get_current_user),
 ) -> UserDTO:
-    """Retorna os dados do usuário autenticado a partir do Bearer Token."""
+    """Retorna os dados do usuário autenticado a partir do Bearer Token ou Cookie."""
     return UserDTO(
         id=current_user.id,
         email=current_user.email,
@@ -119,10 +131,7 @@ def delete_account_api(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
-    """Exclui a conta e dados pessoais do usuário autenticado (LGPD Art. 18 / Google Play).
-
-    Segurança: Identidade extraída exclusivamente de current_user.id (anti-IDOR).
-    """
+    """Exclui a conta e dados pessoais do usuário autenticado (LGPD Art. 18)."""
     user_repo = SqlAlchemyUserRepository(db)
     use_case = DeleteAccountUseCase(user_repo=user_repo)
     try:
@@ -136,6 +145,7 @@ def delete_account_api(
             },
         )
     except EntityNotFoundError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
@@ -149,4 +159,5 @@ def logout_api(
     current_user: User = Depends(get_current_user),
 ) -> MessageResponse:
     """Efetua logout formal do usuário autenticado."""
+    _ = current_user
     return MessageResponse(message="Logout efetuado com sucesso.")

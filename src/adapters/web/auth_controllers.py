@@ -1,6 +1,7 @@
+"""Controladores Web SSR para Google OAuth2 / OIDC, Privacidade e Exclusão LGPD."""
+
 import logging
 import urllib.parse
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import (
@@ -14,11 +15,10 @@ from fastapi import (
     status,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from src.adapters.persistence.repositories import SqlAlchemyUserRepository
-from src.adapters.web.rpg_icons import get_rpg_icon_svg
+from src.adapters.web.templating import templates
 from src.application.dto.auth_dto import GoogleAuthInputDTO
 from src.application.ports.auth import IGoogleAuthClient, ISessionTokenService
 from src.application.use_cases.auth_use_cases import (
@@ -36,14 +36,10 @@ from src.infrastructure.security.dependencies import (
 
 logger = logging.getLogger("study_reviewer.web_auth")
 
-templates_dir = Path(__file__).resolve().parent / "templates"
-templates = Jinja2Templates(directory=str(templates_dir))
-templates.env.globals["get_rpg_icon_svg"] = get_rpg_icon_svg
-
 auth_router = APIRouter(prefix="/auth", tags=["Web Auth"])
 
 
-def _safe_redirect_url(target: str | None, default: str = "/questions/study") -> str:
+def _safe_redirect_url(target: str | None, default: str = "/flashcards") -> str:
     """Valida e sanitiza rotas de redirecionamento prevenindo Open Redirect (CWE-601)."""
     if not target:
         return default
@@ -56,12 +52,12 @@ def _safe_redirect_url(target: str | None, default: str = "/questions/study") ->
 @auth_router.get("/login", response_class=HTMLResponse)
 def login_page(
     request: Request,
-    next: str = Query("/questions/study"),
+    next: str = Query("/flashcards"),
     error: str | None = Query(None),
     current_user: User | None = Depends(get_current_user_optional),
 ) -> Response:
     """Renderiza a página de login com botão Google e tratamento de redirecionamento."""
-    safe_next = _safe_redirect_url(next, "/questions/study")
+    safe_next = _safe_redirect_url(next, "/flashcards")
     if current_user is not None:
         return RedirectResponse(url=safe_next, status_code=status.HTTP_303_SEE_OTHER)
 
@@ -77,15 +73,7 @@ def login_page(
 
 
 def _get_oauth_redirect_uri(request: Request) -> str:
-    """Determina a redirect_uri canônica e segura para o fluxo OAuth2 com Google.
-
-    Garantias de compatibilidade e segurança:
-    1. Se `settings.GOOGLE_REDIRECT_URI` estiver explicitamente definido E pertencer ao mesmo host
-       da requisição atual, honra a configuração.
-    2. Caso contrário (ou se GOOGLE_REDIRECT_URI pertencer a outro domínio, como staging em prod),
-       constrói a URI dinamicamente baseando-se no host da requisição, assegurando o protocolo HTTPS
-       para ambientes remotos (Lambda Function URLs, CloudFront ou instâncias de produção).
-    """
+    """Determina a redirect_uri canônica e segura para o fluxo OAuth2 com Google."""
     host = (
         request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
     )
@@ -109,12 +97,12 @@ def _get_oauth_redirect_uri(request: Request) -> str:
 @auth_router.get("/google")
 def google_login_redirect(
     request: Request,
-    next: str = Query("/questions/study"),
+    next: str = Query("/flashcards"),
     google_client: IGoogleAuthClient = Depends(get_google_client),
     session_service: ISessionTokenService = Depends(get_session_service),
 ) -> Response:
     """Gera state CSRF criptografado e redireciona o usuário para o Google Consent."""
-    safe_next = _safe_redirect_url(next, "/questions/study")
+    safe_next = _safe_redirect_url(next, "/flashcards")
     state = session_service.create_oauth_state(safe_next)
 
     redirect_uri = _get_oauth_redirect_uri(request)
@@ -148,7 +136,7 @@ def google_oauth_callback(
     google_client: IGoogleAuthClient = Depends(get_google_client),
     session_service: ISessionTokenService = Depends(get_session_service),
 ) -> Response:
-    """Processa o retorno do Google, valida state CSRF, autentica/provisiona e grava cookie."""
+    """Processa retorno do Google, valida state CSRF, autentica/provisiona e grava cookie."""
     if error or not code:
         err_msg = error or "Código de autorização não fornecido pelo Google."
         return RedirectResponse(
@@ -156,7 +144,6 @@ def google_oauth_callback(
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    # Validação do state CSRF
     expected_state = request.cookies.get("oauth_state")
     clean_state = (state or "").strip().strip('"')
     clean_expected = (expected_state or "").strip().strip('"')
@@ -169,7 +156,6 @@ def google_oauth_callback(
             ),
         )
 
-    # Se o cookie estiver presente no navegador, exige correspondência exata (Double Submit Cookie)
     if clean_expected and clean_state != clean_expected:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -178,7 +164,6 @@ def google_oauth_callback(
             ),
         )
 
-    # Recupera e valida criptograficamente o state (AES-256-GCM AEAD com expiração e integridade)
     verified_next = session_service.verify_oauth_state(clean_state)
     if verified_next is None:
         raise HTTPException(
@@ -188,8 +173,7 @@ def google_oauth_callback(
             ),
         )
 
-    next_url = _safe_redirect_url(verified_next, "/questions/study")
-
+    next_url = _safe_redirect_url(verified_next, "/flashcards")
     redirect_uri = _get_oauth_redirect_uri(request)
 
     try:
@@ -200,7 +184,9 @@ def google_oauth_callback(
             token_service=session_service,
         )
         result = use_case.execute(GoogleAuthInputDTO(code=code, redirect_uri=redirect_uri))
+        db.commit()
     except Exception as exc:
+        db.rollback()
         return RedirectResponse(
             url=f"/auth/login?error={urllib.parse.quote(str(exc))}",
             status_code=status.HTTP_303_SEE_OTHER,
@@ -212,17 +198,15 @@ def google_oauth_callback(
         or "lambda-url" in (request.headers.get("host") or "")
     )
     response = RedirectResponse(url=next_url, status_code=status.HTTP_303_SEE_OTHER)
-    # Grava cookie de sessão seguro com AES-256-GCM
     response.set_cookie(
         key="session_token",
         value=result.session_token,
         httponly=True,
         samesite="lax",
         secure=is_https,
-        max_age=30 * 24 * 3600,  # 30 dias
+        max_age=30 * 24 * 3600,
         path="/",
     )
-    # Remove cookie temporário de state
     response.delete_cookie(key="oauth_state", path="/")
     return response
 
@@ -264,13 +248,11 @@ def privacy_page(
     request: Request,
     current_user: User | None = Depends(get_current_user_optional),
 ) -> Response:
-    """Renderiza a Política de Privacidade em conformidade com LGPD e Google Play Data Safety."""
+    """Renderiza a Política de Privacidade em conformidade com LGPD."""
     return templates.TemplateResponse(
         request=request,
         name="privacy.html",
-        context={
-            "current_user": current_user,
-        },
+        context={"current_user": current_user},
     )
 
 
@@ -299,11 +281,7 @@ def submit_account_deletion_request(
     current_user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Processa solicitação externa de exclusão de dados com confirmação por e-mail (Double Opt-In).
-
-    Segurança Anti-Enumeration: Mensagem genérica uniforme independente da existência do e-mail
-    no sistema, prevenindo vazamento por enumeração de usuários.
-    """
+    """Processa solicitação externa de exclusão de dados sem vazar enumeração de contas."""
     clean_email = email.strip().lower()
     user_repo = SqlAlchemyUserRepository(db)
     user = user_repo.get_by_email(clean_email) if clean_email else None
@@ -317,7 +295,6 @@ def submit_account_deletion_request(
         },
     )
 
-    # Simulação do disparo seguro de e-mail Double Opt-In
     return templates.TemplateResponse(
         request=request,
         name="account_deletion_request.html",

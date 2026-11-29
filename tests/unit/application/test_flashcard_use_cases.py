@@ -1,690 +1,280 @@
-"""Testes unitários para os casos de uso de Flashcards (Camada 2 - Aplicação)."""
+"""Testes unitários de Flashcards FSRS-4.5, Mídias S3/Local e Undo."""
 
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
 
-from src.application.dto.flashcard_dto import CreateFlashcardDTO, FlashcardDTO
-from src.application.dto.study_dto import StudyCardDTO
+from src.application.dto.deck_dto import CreateDeckDTO
+from src.application.dto.flashcard_dto import (
+    BatchCreateFlashcardsDTO,
+    BatchFlashcardItemDTO,
+    CreateFlashcardDTO,
+    MediaItemInputDTO,
+    ReviewFlashcardInputDTO,
+    UpdateFlashcardDTO,
+)
+from src.application.use_cases.deck_use_cases import CreateDeckUseCase
 from src.application.use_cases.flashcard_use_cases import (
+    BatchCreateFlashcardsUseCase,
     CreateFlashcardUseCase,
     DeleteFlashcardUseCase,
-    ListTopicFlashcardsUseCase,
+    GetMediaBytesUseCase,
+    GetNextDueFlashcardUseCase,
+    ListDeckFlashcardsUseCase,
+    RequestMediaUploadUseCase,
+    ReviewFlashcardUseCase,
+    ToggleSuspendFlashcardUseCase,
+    UndoLastFlashcardReviewUseCase,
     UpdateFlashcardUseCase,
+    UploadMediaBytesUseCase,
+    infer_mime_from_extension,
 )
-from src.domain.entities import Flashcard, FlashcardPoolSession, Subject, Topic
+from src.domain.entities import Flashcard
 from src.domain.exceptions import (
+    DeckNotFoundError,
     DomainValidationError,
-    EntityNotFoundError,
+    FlashcardNotFoundError,
+    MediaValidationError,
+    NoReviewToUndoError,
     ResourceOwnershipError,
 )
+from src.domain.fsrs import RATING_AGAIN, RATING_EASY, RATING_GOOD
 from tests.unit.application.fakes import (
+    FakeClockService,
+    FakeDeckRepository,
     FakeFlashcardRepository,
-    FakeRandomGenerator,
-    FakeSessionRepository,
-    FakeSubjectRepository,
-    FakeTopicRepository,
+    FakeMediaStorage,
+    FakeReviewAuditRepository,
 )
 
 
-@pytest.mark.unit
-def test_create_flashcard_in_empty_pool() -> None:
-    """Criação do primeiro flashcard em pool vazia recebe position = 100."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
+@pytest.mark.anyio
+async def test_media_upload_presign_put_and_get_ownership() -> None:
+    """Valida presign, upload direto, leitura por extensão e bloqueio IDOR."""
+    owner = uuid4()
+    other = uuid4()
+    storage = FakeMediaStorage()
 
-    topic = Topic(subject_id=uuid4(), name="Tema 1")
-    topic_repo.save(topic)
+    spec = await RequestMediaUploadUseCase(storage).execute(
+        owner, "image", "image/png", "card.png", 128
+    )
+    assert spec.key.startswith(f"users/{owner}/image/")
 
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    dto = use_case.execute(
+    preview = await UploadMediaBytesUseCase(storage).execute(
+        owner, spec.key, b"PNG_BYTES", "image/png"
+    )
+    assert spec.key in preview
+
+    raw, mime = await GetMediaBytesUseCase(storage).execute(owner, spec.key)
+    assert raw == b"PNG_BYTES"
+    assert mime == "image/png"
+    assert infer_mime_from_extension("audio.mp3") == "audio/mpeg"
+    assert infer_mime_from_extension("doc.pdf") is None
+
+    with pytest.raises(MediaValidationError):
+        await UploadMediaBytesUseCase(storage).execute(
+            owner, f"users/{owner}/bad", b"1", "image/png"
+        )
+    with pytest.raises(ResourceOwnershipError):
+        await GetMediaBytesUseCase(storage).execute(other, spec.key)
+
+
+@pytest.mark.anyio
+async def test_flashcard_crud_batch_suspend_and_browser() -> None:
+    """Valida criação unitária com mídia, lote CSV/TSV, edição, suspensão e navegador."""
+    owner = uuid4()
+    other = uuid4()
+    clock = FakeClockService()
+    deck_repo = FakeDeckRepository()
+    fc_repo = FakeFlashcardRepository()
+    storage = FakeMediaStorage()
+
+    deck = CreateDeckUseCase(deck_repo).execute(owner, CreateDeckDTO(name="Idiomas::Espanhol"))
+    other_deck = CreateDeckUseCase(deck_repo).execute(other, CreateDeckDTO(name="Alheio"))
+
+    media_key = f"users/{owner}/image/pic.png"
+    await storage.put_bytes(media_key, b"123", "image/png")
+
+    create_uc = CreateFlashcardUseCase(deck_repo, fc_repo, clock, storage)
+    created = await create_uc.execute(
+        owner,
         CreateFlashcardDTO(
-            topic_id=topic.id,
-            front="O que é Clean Architecture?",
-            back="Arquitetura concêntrica em camadas com regra de dependência.",
+            deck_id=deck.id,
+            front_text="Hola",
+            back_text="Olá",
+            front_media=[
+                MediaItemInputDTO(
+                    key=media_key,
+                    media_type="image",
+                    mime_type="image/png",
+                    filename="pic.png",
+                    size_bytes=3,
+                )
+            ],
+            tags=["basico", "saudacao"],
+        ),
+    )
+    assert created.deck_name == "Espanhol"
+    assert len(created.front_media) == 1
+
+    with pytest.raises(DeckNotFoundError):
+        await create_uc.execute(
+            owner, CreateFlashcardDTO(deck_id=uuid4(), front_text="A", back_text="B")
         )
-    )
-
-    assert dto.position == 100
-    assert dto.front == "O que é Clean Architecture?"
-    assert card_repo.count_pool(None, topic.id) == 1
-
-
-@pytest.mark.unit
-def test_create_flashcard_target_middle_point() -> None:
-    """Inserção de novo card calcula ponto médio nos primeiros 10%."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator(fixed_randint=0)  # Sorteia índice 0 (cabeça)
-
-    topic = Topic(subject_id=uuid4(), name="Tema 1")
-    topic_repo.save(topic)
-
-    # Inserir card inicial na posição 100
-    c1 = Flashcard(topic_id=topic.id, front="C1", back="1", position=100)
-    card_repo.save(c1)
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    dto = use_case.execute(CreateFlashcardDTO(topic_id=topic.id, front="C2", back="2"))
-
-    # Cabeça antes de 100 -> ponto médio floor(100 / 2) = 50
-    assert dto.position == 50
-
-
-@pytest.mark.unit
-def test_create_flashcard_triggers_rebalance_when_gap_depleted() -> None:
-    """Inserção que provoca colisão ou esgotamento de gap dispara rebalanceamento."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    # Inserção no índice 0
-    rng = FakeRandomGenerator(fixed_randint=0)
-
-    topic = Topic(subject_id=uuid4(), name="Tema 1")
-    topic_repo.save(topic)
-
-    # Cards já com gap muito apertado: 2 e 3
-    c1 = Flashcard(topic_id=topic.id, front="C1", back="1", position=2)
-    c2 = Flashcard(topic_id=topic.id, front="C2", back="2", position=3)
-    card_repo.save(c1)
-    card_repo.save(c2)
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    dto = use_case.execute(CreateFlashcardDTO(topic_id=topic.id, front="C0", back="0"))
-
-    # Como a inserção gerou posição 1 (needs_rebalance=True),
-    # todos são rebalanceados para 100, 200, 300
-    pool = card_repo.list_pool(None, topic.id)
-    assert [c.position for c in pool] == [100, 200, 300]
-    assert dto.position == 100
-
-
-@pytest.mark.unit
-def test_create_flashcard_topic_not_found() -> None:
-    """Tentativa de criar card para tema inexistente lança EntityNotFoundError."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    with pytest.raises(EntityNotFoundError, match="Tema não encontrado."):
-        use_case.execute(CreateFlashcardDTO(topic_id=uuid4(), front="F", back="B"))
-
-
-@pytest.mark.unit
-def test_delete_flashcard_success() -> None:
-    """Exclusão de flashcard com sucesso."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    c = Flashcard(topic_id=uuid4(), front="F", back="B")
-    card_repo.save(c)
-
-    use_case = DeleteFlashcardUseCase(card_repo, session_repo, rng)
-    use_case.execute(c.id)
-
-    assert card_repo.get_by_id(c.id) is None
-
-
-@pytest.mark.unit
-def test_delete_flashcard_not_found() -> None:
-    """Tentativa de excluir flashcard inexistente lança EntityNotFoundError."""
-    card_repo = FakeFlashcardRepository()
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    use_case = DeleteFlashcardUseCase(card_repo, session_repo, rng)
-    with pytest.raises(EntityNotFoundError, match="Flashcard não encontrado."):
-        use_case.execute(uuid4())
-
-
-@pytest.mark.unit
-def test_delete_flashcard_advances_active_session() -> None:
-    """Excluir o card que estava em exibição na sessão avança o ponteiro."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    t_id = uuid4()
-    c1 = Flashcard(topic_id=t_id, front="1", back="1", position=100)
-    c2 = Flashcard(topic_id=t_id, front="2", back="2", position=200)
-    card_repo.save(c1)
-    card_repo.save(c2)
-
-    session = FlashcardPoolSession(
-        topic_id_filter=t_id, current_position=100, card_queue=[c1.id, c2.id]
-    )
-    session_repo.save_session(session)
-
-    use_case = DeleteFlashcardUseCase(card_repo, session_repo, rng)
-    use_case.execute(c1.id)
-
-    # Card 1 deletado
-    assert card_repo.get_by_id(c1.id) is None
-    # Sessão atualizada para o próximo card (200)
-    updated_session = session_repo.get_active_session(None, t_id)
-    assert updated_session is not None
-    assert updated_session.current_position == 200
-
-
-@pytest.mark.unit
-def test_create_flashcard_tail_insertion() -> None:
-    """Inserção com target_idx maior ou igual ao tamanho da pool insere no fim."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator(fixed_randint=99)  # Força índice maior que len(pool)
-
-    topic = Topic(subject_id=uuid4(), name="Tema 1")
-    topic_repo.save(topic)
-
-    c1 = Flashcard(topic_id=topic.id, front="C1", back="1", position=100)
-    card_repo.save(c1)
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    dto = use_case.execute(CreateFlashcardDTO(topic_id=topic.id, front="C2", back="2"))
-
-    assert dto.position == 200
-
-
-@pytest.mark.unit
-def test_create_flashcard_between_insertion() -> None:
-    """Inserção entre dois cards existentes no ponto intermediário."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator(fixed_randint=1)  # Índice 1 (entre o card 0 e o card 1)
-
-    topic = Topic(subject_id=uuid4(), name="Tema 1")
-    topic_repo.save(topic)
-
-    c1 = Flashcard(topic_id=topic.id, front="C1", back="1", position=100)
-    c2 = Flashcard(topic_id=topic.id, front="C2", back="2", position=200)
-    card_repo.save(c1)
-    card_repo.save(c2)
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    dto = use_case.execute(CreateFlashcardDTO(topic_id=topic.id, front="C_meio", back="M"))
-
-    # Ponto médio entre 100 e 200 -> 150
-    assert dto.position == 150
-
-
-@pytest.mark.unit
-def test_delete_flashcard_last_card_triggers_shuffle() -> None:
-    """Excluir o último card da rodada quando restam outros cards dispara shuffle."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    t_id = uuid4()
-    c1 = Flashcard(topic_id=t_id, front="1", back="1", position=100)
-    c2 = Flashcard(topic_id=t_id, front="2", back="2", position=200)
-    card_repo.save(c1)
-    card_repo.save(c2)
-
-    # Sessão no card 2 (último da rodada)
-    session = FlashcardPoolSession(topic_id_filter=t_id, current_position=200, round_number=1)
-    session_repo.save_session(session)
-
-    use_case = DeleteFlashcardUseCase(card_repo, session_repo, rng)
-    use_case.execute(c2.id)
-
-    updated_session = session_repo.get_active_session(None, t_id)
-    assert updated_session is not None
-    assert updated_session.round_number == 2
-    assert updated_session.current_position == 100
-
-
-@pytest.mark.unit
-def test_delete_flashcard_only_card_clears_session() -> None:
-    """Excluir o único card existente zera a posição da sessão."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    t_id = uuid4()
-    c1 = Flashcard(topic_id=t_id, front="1", back="1", position=100)
-    card_repo.save(c1)
-
-    session = FlashcardPoolSession(topic_id_filter=t_id, current_position=100)
-    session_repo.save_session(session)
-
-    use_case = DeleteFlashcardUseCase(card_repo, session_repo, rng)
-    use_case.execute(c1.id)
-
-    updated_session = session_repo.get_active_session(None, t_id)
-    assert updated_session is not None
-    assert updated_session.current_position == 0
-
-
-@pytest.mark.unit
-def test_create_flashcard_empty_topics_raises_error() -> None:
-    """CreateFlashcardUseCase com lista vazia de temas dispara DomainValidationError."""
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    use_case = CreateFlashcardUseCase(card_repo, topic_repo, session_repo, rng)
-    with pytest.raises(
-        DomainValidationError, match="Flashcard deve estar associado a pelo menos 1 tema."
-    ):
-        use_case.execute(CreateFlashcardDTO(topic_ids=[], front="P", back="R"))
-
-
-@pytest.mark.unit
-def test_flashcard_dto_backward_compatibility() -> None:
-    """Valida propriedades de compatibilidade bidirecional de FlashcardDTO."""
-    from datetime import date
-
-    t1, t2 = uuid4(), uuid4()
-
-    # Passando apenas topic_id (antigo)
-    dto_legacy = FlashcardDTO(
-        id=uuid4(), front="P", back="R", position=100, created_at=date.today(), topic_id=t1
-    )
-    assert dto_legacy.topic_ids == [t1]
-    assert dto_legacy.topic_id == t1
-
-    # Passando apenas topic_ids (novo)
-    dto_new = FlashcardDTO(
-        id=uuid4(),
-        front="P",
-        back="R",
-        position=100,
-        created_at=date.today(),
-        topic_ids=[t1, t2],
-    )
-    assert dto_new.topic_ids == [t1, t2]
-    assert dto_new.topic_id == t1
-
-
-@pytest.mark.unit
-def test_study_card_dto_backward_compatibility() -> None:
-    """Valida propriedades de compatibilidade bidirecional de StudyCardDTO."""
-    t1 = uuid4()
-
-    # Passando apenas topic_id (antigo)
-    dto_legacy = StudyCardDTO(
-        id=uuid4(),
-        front="P",
-        back="R",
-        position=100,
-        current_index=1,
-        total_cards=1,
-        round_number=1,
-        round_shuffled=False,
-        topic_id=t1,
-    )
-    assert dto_legacy.topic_ids == [t1]
-    assert dto_legacy.topic_id == t1
-
-    # Passando topic_ids (novo) sem topic_id
-    dto_new = StudyCardDTO(
-        id=uuid4(),
-        front="P",
-        back="R",
-        position=100,
-        current_index=1,
-        total_cards=1,
-        round_number=1,
-        round_shuffled=False,
-        topic_ids=[t1],
-    )
-    assert dto_new.topic_ids == [t1]
-    assert dto_new.topic_id == t1
-
-
-@pytest.mark.unit
-@pytest.mark.security
-def test_delete_flashcard_by_non_owner_raises_ownership_error() -> None:
-    """Impede que usuários excluam flashcards pertencentes a matérias de terceiros.
-
-    Vulnerabilidade prevenida: Insecure Direct Object Reference (IDOR) e destruição de dados.
-    Garantia de segurança: Lança ResourceOwnershipError ao tentar excluir card sem ownership.
-    """
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    owner_id = uuid4()
-    intruder_id = uuid4()
-
-    subject = Subject(name="Direito Processual", owner_id=owner_id, is_public=True)
-    subject_repo.save(subject)
-
-    topic = Topic(subject_id=subject.id, name="Recursos")
-    topic_repo.save(topic)
-
-    card = Flashcard(topic_id=topic.id, front="Frente", back="Verso", position=100)
-    card_repo.save(card)
-
-    use_case = DeleteFlashcardUseCase(
-        card_repo=card_repo,
-        session_repo=session_repo,
-        rng=rng,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
-    )
-
-    with pytest.raises(
-        ResourceOwnershipError, match="Você não tem permissão para excluir cards desta matéria"
-    ):
-        use_case.execute(card.id, user_id=intruder_id)
-
-
-@pytest.mark.unit
-@pytest.mark.security
-def test_create_flashcard_by_non_owner_raises_ownership_error() -> None:
-    """Impede que usuários adicionem flashcards a matérias de terceiros.
-
-    Vulnerabilidade prevenida: IDOR na inserção de conteúdo não autorizado.
-    Garantia de segurança: Lança ResourceOwnershipError ao tentar criar card em matéria alheia.
-    """
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-    session_repo = FakeSessionRepository()
-    rng = FakeRandomGenerator()
-
-    owner_id = uuid4()
-    intruder_id = uuid4()
-
-    subject = Subject(name="Direito", owner_id=owner_id, is_public=True)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Artigos")
-    topic_repo.save(topic)
-
-    use_case = CreateFlashcardUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        session_repo=session_repo,
-        rng=rng,
-        subject_repo=subject_repo,
-    )
-    with pytest.raises(ResourceOwnershipError, match="Você não tem permissão para adicionar cards"):
-        use_case.execute(
-            CreateFlashcardDTO(topic_id=topic.id, front="F", back="V"),
-            user_id=intruder_id,
+    with pytest.raises(ResourceOwnershipError):
+        await create_uc.execute(
+            owner, CreateFlashcardDTO(deck_id=other_deck.id, front_text="A", back_text="B")
         )
 
-
-@pytest.mark.unit
-def test_list_topic_flashcards_success() -> None:
-    """Listagem de flashcards por tema retorna DTOs paginados."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    subject = Subject(name="Direito Constitucional", owner_id=owner_id, is_public=False)
-    subject_repo.save(subject)
-
-    topic = Topic(subject_id=subject.id, name="Controle de Constitucionalidade")
-    topic_repo.save(topic)
-
-    c1 = Flashcard(topic_id=topic.id, front="Card 1", back="Verso 1", position=100)
-    c2 = Flashcard(topic_id=topic.id, front="Card 2", back="Verso 2", position=200)
-    c3 = Flashcard(topic_id=topic.id, front="Card 3", back="Verso 3", position=300)
-    card_repo.save(c1)
-    card_repo.save(c2)
-    card_repo.save(c3)
-
-    use_case = ListTopicFlashcardsUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
+    # Lote com TSV (#separator:tab), CSV com cabeçalho e semicolon
+    batch_uc = BatchCreateFlashcardsUseCase(deck_repo, fc_repo, clock)
+    ids = batch_uc.execute(
+        owner,
+        BatchCreateFlashcardsDTO(
+            deck_id=deck.id,
+            items=[
+                BatchFlashcardItemDTO(front_text="Gracias", back_text="Obrigado", tags=["cortesia"])
+            ],
+            csv_text="#separator:tab\nfront\tback\ttags\nBuenos días\tBom dia\tsaudacao\nIncompleta\n\tVazia",
+        ),
     )
+    assert len(ids) == 2
 
-    page1 = use_case.execute(topic_id=topic.id, user_id=owner_id, limit=2, offset=0)
-    assert len(page1) == 2
-    assert page1[0].id == c1.id
-    assert page1[1].id == c2.id
-
-    page2 = use_case.execute(topic_id=topic.id, user_id=owner_id, limit=2, offset=2)
-    assert len(page2) == 1
-    assert page2[0].id == c3.id
-
-
-@pytest.mark.unit
-def test_list_topic_flashcards_topic_not_found() -> None:
-    """Lança EntityNotFoundError caso o tema solicitado não exista."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    use_case = ListTopicFlashcardsUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
+    ids_semi = batch_uc.execute(
+        owner,
+        BatchCreateFlashcardsDTO(deck_id=deck.id, csv_text="Noche;Noite;tempo"),
     )
-    with pytest.raises(EntityNotFoundError, match="Tema não encontrado"):
-        use_case.execute(topic_id=uuid4(), user_id=uuid4())
+    assert len(ids_semi) == 1
 
-
-@pytest.mark.unit
-def test_list_topic_flashcards_subject_not_found() -> None:
-    """Lança EntityNotFoundError se a matéria vinculada ao tema não existir."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    topic = Topic(subject_id=uuid4(), name="Tema Órfão")
-    topic_repo.save(topic)
-
-    use_case = ListTopicFlashcardsUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
+    ids_comma = batch_uc.execute(
+        owner,
+        BatchCreateFlashcardsDTO(deck_id=deck.id, csv_text="#separator:comma\nSol,Sol"),
     )
-    with pytest.raises(EntityNotFoundError, match="Matéria não encontrada"):
-        use_case.execute(topic_id=topic.id, user_id=uuid4())
+    assert len(ids_comma) == 1
 
-
-@pytest.mark.unit
-@pytest.mark.security
-def test_list_topic_flashcards_private_subject_by_other_user_raises_ownership_error() -> None:
-    """Bloqueia a leitura de cards de tema em matéria privada de outro usuário.
-
-    Vulnerabilidade prevenida: Insecure Direct Object Reference (IDOR) e vazamento de
-    flashcards privados.
-    Garantia de segurança: Lança ResourceOwnershipError ao tentar listar cards de tema pertencente
-    a matéria privada de terceiro.
-    """
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    intruder_id = uuid4()
-
-    subject = Subject(name="Matéria Sigilosa", owner_id=owner_id, is_public=False)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Assunto Privado")
-    topic_repo.save(topic)
-    card = Flashcard(topic_id=topic.id, front="Segredo", back="Resposta", position=100)
-    card_repo.save(card)
-
-    use_case = ListTopicFlashcardsUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
-    )
-    with pytest.raises(
-        ResourceOwnershipError,
-        match="Você não tem permissão para visualizar cards desta matéria privada",
-    ):
-        use_case.execute(topic_id=topic.id, user_id=intruder_id)
-
-
-@pytest.mark.unit
-def test_list_topic_flashcards_public_subject_by_other_user_allowed() -> None:
-    """Permite que qualquer usuário visualize cards de temas em matérias públicas."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    reader_id = uuid4()
-
-    subject = Subject(name="Matéria Compartilhada", owner_id=owner_id, is_public=True)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Assunto Aberto")
-    topic_repo.save(topic)
-    card = Flashcard(
-        topic_id=topic.id, front="Pergunta Aberta", back="Resposta Aberta", position=100
-    )
-    card_repo.save(card)
-
-    use_case = ListTopicFlashcardsUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
-    )
-    result = use_case.execute(topic_id=topic.id, user_id=reader_id)
-    assert len(result) == 1
-    assert result[0].id == card.id
-
-
-@pytest.mark.unit
-def test_update_flashcard_success() -> None:
-    """Proprietário da matéria consegue atualizar frente e verso de um flashcard."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    subject = Subject(name="Direito Civil", owner_id=owner_id, is_public=False)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Contratos")
-    topic_repo.save(topic)
-
-    card = Flashcard(topic_id=topic.id, front="Frente Antiga", back="Verso Antigo", position=100)
-    card_repo.save(card)
-
-    use_case = UpdateFlashcardUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
-    )
-    updated_dto = use_case.execute(
-        card_id=card.id,
-        front="Frente Atualizada",
-        back="Verso Atualizado",
-        user_id=owner_id,
-    )
-
-    assert updated_dto.id == card.id
-    assert updated_dto.front == "Frente Atualizada"
-    assert updated_dto.back == "Verso Atualizado"
-
-    persisted = card_repo.get_by_id(card.id)
-    assert persisted is not None
-    assert persisted.front == "Frente Atualizada"
-    assert persisted.back == "Verso Atualizado"
-
-
-@pytest.mark.unit
-def test_update_flashcard_not_found() -> None:
-    """Lança EntityNotFoundError ao tentar atualizar flashcard inexistente."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    use_case = UpdateFlashcardUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
-    )
-    with pytest.raises(EntityNotFoundError, match="Flashcard não encontrado"):
-        use_case.execute(
-            card_id=uuid4(),
-            front="Nova",
-            back="Verso",
-            user_id=uuid4(),
+    with pytest.raises(DomainValidationError):
+        batch_uc.execute(
+            owner, BatchCreateFlashcardsDTO(deck_id=deck.id, csv_text="#comment only\n")
         )
 
-
-@pytest.mark.unit
-@pytest.mark.security
-def test_update_flashcard_by_non_owner_raises_ownership_error() -> None:
-    """Impede que usuários alterem cards de matérias pertencentes a terceiros.
-
-    Vulnerabilidade prevenida: Insecure Direct Object Reference (IDOR) e adulteração não
-    autorizada de cards.
-    Garantia de segurança: Lança ResourceOwnershipError ao tentar editar card de matéria
-    pertencente a outro usuário.
-    """
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    intruder_id = uuid4()
-
-    subject = Subject(name="Direito Penal", owner_id=owner_id, is_public=True)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Tipicidade")
-    topic_repo.save(topic)
-
-    card = Flashcard(
-        topic_id=topic.id, front="Texto Original", back="Gabarito Original", position=100
+    # Edição e movimentação
+    deck2 = CreateDeckUseCase(deck_repo).execute(owner, CreateDeckDTO(name="Destino"))
+    upd_uc = UpdateFlashcardUseCase(deck_repo, fc_repo, clock, storage)
+    updated = await upd_uc.execute(
+        owner,
+        created.id,
+        UpdateFlashcardDTO(
+            deck_id=deck2.id,
+            front_text="Hola!",
+            back_text="Olá!",
+            tags=["atualizada"],
+            autoplay_audio=False,
+            is_suspended=False,
+        ),
     )
-    card_repo.save(card)
+    assert updated.front_text == "Hola!"
+    assert updated.deck_id == deck2.id
 
-    use_case = UpdateFlashcardUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
+    with pytest.raises(ResourceOwnershipError):
+        await upd_uc.execute(other, created.id, UpdateFlashcardDTO(front_text="X", back_text="Y"))
+
+    # Suspender e listar com filtros
+    susp = ToggleSuspendFlashcardUseCase(fc_repo).execute(owner, created.id)
+    assert susp.is_suspended is True
+
+    browser = await ListDeckFlashcardsUseCase(deck_repo, fc_repo, storage).execute(
+        owner, deck2.id, suspended=True, query="Hola", tag="atualizada"
     )
-    with pytest.raises(
-        ResourceOwnershipError,
-        match="Você não tem permissão para editar cards desta matéria",
-    ):
-        use_case.execute(
-            card_id=card.id,
-            front="Injeção Indesejada",
-            back="Adulteração",
-            user_id=intruder_id,
+    assert len(browser) == 1
+
+    await DeleteFlashcardUseCase(fc_repo, storage).execute(owner, created.id)
+    assert media_key not in storage.objects
+    with pytest.raises(FlashcardNotFoundError):
+        await DeleteFlashcardUseCase(fc_repo, storage).execute(owner, created.id)
+
+
+@pytest.mark.anyio
+async def test_study_queue_review_and_lossless_undo() -> None:
+    """Valida prioridades Anki, cotas diárias, preview FSRS-4.5, Undo e Inbox Zero."""
+    owner = uuid4()
+    clock = FakeClockService()
+    now = clock.now()
+    deck_repo = FakeDeckRepository()
+    fc_repo = FakeFlashcardRepository()
+    audit_repo = FakeReviewAuditRepository()
+    storage = FakeMediaStorage()
+
+    deck = CreateDeckUseCase(deck_repo).execute(
+        owner, CreateDeckDTO(name="Biologia", new_cards_per_day=5, max_reviews_per_day=10)
+    )
+    created = await CreateFlashcardUseCase(deck_repo, fc_repo, clock, storage).execute(
+        owner, CreateFlashcardDTO(deck_id=deck.id, front_text="ATP", back_text="Energia celular")
+    )
+
+    next_uc = GetNextDueFlashcardUseCase(deck_repo, fc_repo, audit_repo, clock, storage)
+    review_uc = ReviewFlashcardUseCase(deck_repo, fc_repo, audit_repo, clock)
+    undo_uc = UndoLastFlashcardReviewUseCase(deck_repo, fc_repo, audit_repo)
+
+    q1 = await next_uc.execute(owner, deck.id)
+    assert q1.card is not None
+    assert q1.card.id == created.id
+    assert q1.counts.new_count == 1
+    assert set(q1.preview_intervals.keys()) == {1, 2, 3, 4}
+
+    # Avalia com AGAIN -> passa para LEARNING (+1m) -> aparece em learn-ahead imediatamente
+    res_again = review_uc.execute(
+        owner, ReviewFlashcardInputDTO(flashcard_id=created.id, rating=RATING_AGAIN)
+    )
+    assert res_again.state_after == "LEARNING"
+
+    q2 = await next_uc.execute(owner, deck.id)
+    assert q2.card is not None
+    assert q2.can_undo is True
+    assert q2.counts.learning_count == 1
+
+    # Avalia com EASY -> gradua para REVIEW futuro
+    clock.set_now(now + timedelta(minutes=2))
+    res_easy = review_uc.execute(
+        owner, ReviewFlashcardInputDTO(flashcard_id=created.id, rating=RATING_EASY)
+    )
+    assert res_easy.state_after == "REVIEW"
+
+    # Fila vazia -> Inbox Zero mostra next_due_at
+    q_empty = await next_uc.execute(owner, deck.id)
+    assert q_empty.card is None
+    assert q_empty.next_due_at is not None
+
+    # Undo restaura exatamente para LEARNING (revisão imediatamente anterior)
+    undone = undo_uc.execute(owner, deck_id=deck.id)
+    assert undone.restored_state == "LEARNING"
+
+    # Segundo Undo restaura de LEARNING de volta para NEW!
+    undone2 = undo_uc.execute(owner, deck_id=deck.id)
+    assert undone2.restored_state == "NEW"
+
+    with pytest.raises(NoReviewToUndoError):
+        undo_uc.execute(owner, deck_id=deck.id)
+
+    # Cartão suspenso não pode ser revisado
+    ToggleSuspendFlashcardUseCase(fc_repo).execute(owner, created.id, suspended=True)
+    with pytest.raises(DomainValidationError, match="suspenso"):
+        review_uc.execute(
+            owner, ReviewFlashcardInputDTO(flashcard_id=created.id, rating=RATING_GOOD)
         )
 
-
-@pytest.mark.unit
-def test_update_flashcard_invalid_front_or_back_raises_domain_error() -> None:
-    """Lança DomainValidationError se a frente ou verso atualizados violarem regras de domínio."""
-    subject_repo = FakeSubjectRepository()
-    topic_repo = FakeTopicRepository()
-    card_repo = FakeFlashcardRepository(topic_repo)
-
-    owner_id = uuid4()
-    subject = Subject(name="Direito Ambiental", owner_id=owner_id, is_public=False)
-    subject_repo.save(subject)
-    topic = Topic(subject_id=subject.id, name="Princípios")
-    topic_repo.save(topic)
-
-    card = Flashcard(topic_id=topic.id, front="Frente", back="Verso", position=100)
-    card_repo.save(card)
-
-    use_case = UpdateFlashcardUseCase(
-        card_repo=card_repo,
-        topic_repo=topic_repo,
-        subject_repo=subject_repo,
+    # REVIEW devido direto
+    ToggleSuspendFlashcardUseCase(fc_repo).execute(owner, created.id, suspended=False)
+    fc_direct = Flashcard(
+        deck_id=deck.id,
+        owner_id=owner,
+        front_text="DNA",
+        back_text="Ácido nucleico",
+        state="REVIEW",
+        stability=10.0,
+        difficulty=5.0,
+        due_at=now - timedelta(hours=1),
     )
-
-    with pytest.raises(DomainValidationError, match="Frente do flashcard deve ter entre 1 e 5.000"):
-        use_case.execute(card_id=card.id, front="", back="Verso válido", user_id=owner_id)
-
-    with pytest.raises(DomainValidationError, match="Verso do flashcard deve ter entre 1 e 10.000"):
-        use_case.execute(card_id=card.id, front="Frente válida", back="   ", user_id=owner_id)
+    fc_repo.save(fc_direct)
+    q_rev = await next_uc.execute(owner, deck.id)
+    assert q_rev.counts.review_count == 1

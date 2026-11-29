@@ -1,4 +1,4 @@
-"""Data Transfer Objects (DTOs) da Árvore de Estudos RPG (Clean Architecture - Camada 2)."""
+"""DTOs da Árvore de Estudos RPG & Grafo de Aprendizado (Camada 2 - Clean Architecture)."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 @dataclass(slots=True, frozen=True)
 class CreateStudyMapDTO:
-    """DTO de entrada para criação de mapa ou sub-mapa."""
+    """Entrada para criação de um Mapa de Estudos (Árvore)."""
 
     title: str
     description: str | None = None
@@ -19,7 +19,7 @@ class CreateStudyMapDTO:
 
 @dataclass(slots=True, frozen=True)
 class StudyMapDTO:
-    """DTO de saída representando os metadados de um mapa de estudo."""
+    """Representação serializável de um Mapa de Estudos."""
 
     id: UUID
     owner_id: UUID
@@ -33,7 +33,7 @@ class StudyMapDTO:
 
 @dataclass(slots=True, frozen=True)
 class CreateStudyNodeDTO:
-    """DTO de entrada para criação de nó no canvas."""
+    """Entrada para criação de um Nó da Árvore."""
 
     title: str
     description: str | None = None
@@ -45,7 +45,7 @@ class CreateStudyNodeDTO:
 
 @dataclass(slots=True, frozen=True)
 class UpdateStudyNodeDTO:
-    """DTO de atualização de propriedades de um nó."""
+    """Entrada para atualização de metadados de um Nó."""
 
     title: str | None = None
     description: str | None = None
@@ -55,7 +55,7 @@ class UpdateStudyNodeDTO:
 
 @dataclass(slots=True, frozen=True)
 class NodePositionDTO:
-    """DTO de posicionamento individual no canvas para atualizações em lote."""
+    """Atualização em lote das coordenadas (x, y) no Canvas."""
 
     node_id: UUID
     pos_x: float
@@ -64,7 +64,7 @@ class NodePositionDTO:
 
 @dataclass(slots=True, frozen=True)
 class ConnectNodesDTO:
-    """DTO de criação de aresta de pré-requisito."""
+    """Entrada para conexão direcionada (pré-requisito) entre dois Nós."""
 
     source_node_id: UUID
     target_node_id: UUID
@@ -73,7 +73,7 @@ class ConnectNodesDTO:
 
 @dataclass(slots=True, frozen=True)
 class StudyEdgeDTO:
-    """DTO de saída para aresta de pré-requisito no grafo."""
+    """Representação serializável de uma Aresta de Pré-requisito."""
 
     id: UUID
     map_id: UUID
@@ -83,14 +83,14 @@ class StudyEdgeDTO:
 
 
 class UpdateStudyEdgeDTO(BaseModel):
-    """DTO de atualização de nível requerido de uma aresta de pré-requisito."""
+    """Entrada para edição de aresta de pré-requisito."""
 
     required_level: int = Field(default=1, ge=1, le=6)
 
 
 @dataclass(slots=True, frozen=True)
 class StudyNodeDTO:
-    """DTO de nó com estado dinâmico de nível SRS e desbloqueio."""
+    """Nó enriquecido com cálculo dinâmico de nível FSRS, desbloqueio e pendências."""
 
     id: UUID
     map_id: UUID
@@ -105,13 +105,12 @@ class StudyNodeDTO:
     has_submap: bool
     materials_count: int
     questions_count: int
-    flashcards_count: int
     theory_content: str = ""
 
 
 @dataclass(slots=True, frozen=True)
 class StudyGraphDTO:
-    """DTO do grafo completo para renderização no Canvas RPG."""
+    """Grafo completo da Árvore de Estudos com nós e arestas."""
 
     map: StudyMapDTO
     nodes: list[StudyNodeDTO]
@@ -120,10 +119,9 @@ class StudyGraphDTO:
 
 @dataclass(slots=True, frozen=True)
 class NodeStudyHubDTO:
-    """DTO com todo o conteúdo agrupado de um nó para sessão de estudo ativo."""
+    """Consolidado do Grimório/Centro de Estudo de um Nó."""
 
     node: StudyNodeDTO
     materials: list[dict[str, object]]
     due_questions: list[dict[str, object]]
     all_questions: list[dict[str, object]]
-    flashcards: list[dict[str, object]]
