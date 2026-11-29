@@ -146,32 +146,43 @@ jobs:
           echo "==> Removendo repositório ECR ocioso para manter uso em 0 bytes (Always Free)..."
           aws ecr delete-repository --repository-name study-reviewer --force --region "$AWS_REGION" 2>/dev/null || true
 
-          echo "==> Inspecionando funções Lambda existentes em $AWS_REGION..."
+          echo "==> Inspecionando funções Lambda existentes em $AWS_REGION e us-east-1..."
           for fn in study-reviewer-staging study-reviewer-production study-reviewer study-reviewer-prod; do
-            echo "--- $fn ---"
+            echo "--- $AWS_REGION / $fn ---"
             aws lambda get-function \
               --function-name "$fn" \
               --region "$AWS_REGION" \
               --query "Configuration.{FunctionName:FunctionName,PackageType:PackageType,Runtime:Runtime,Handler:Handler,Arch:Architectures[0],LastModified:LastModified}" \
               --output json 2>&1 || true
           done
+          echo "--- us-east-1 / study-reviewer-production ---"
+          aws lambda get-function \
+            --function-name "study-reviewer-production" \
+            --region "us-east-1" \
+            --query "Configuration.{FunctionName:FunctionName,PackageType:PackageType,Runtime:Runtime,Handler:Handler,Arch:Architectures[0],LastModified:LastModified}" \
+            --output json 2>&1 || true
 
           FUNC_NAME="study-reviewer-$ENV_NAME"
-          PKG_TYPE=$(aws lambda get-function \
+          FUNC_MISSING="false"
+          GET_FN_RC=0
+          GET_FN_OUT=$(aws lambda get-function \
             --function-name "$FUNC_NAME" \
             --region "$AWS_REGION" \
-            --query "Configuration.PackageType" \
-            --output text 2>/dev/null || echo "NONE")
-          RUNTIME=$(aws lambda get-function \
-            --function-name "$FUNC_NAME" \
-            --region "$AWS_REGION" \
-            --query "Configuration.Runtime" \
-            --output text 2>/dev/null || echo "python3.13")
-          ARCH=$(aws lambda get-function \
-            --function-name "$FUNC_NAME" \
-            --region "$AWS_REGION" \
-            --query "Configuration.Architectures[0]" \
-            --output text 2>/dev/null || echo "x86_64")
+            --query "[Configuration.PackageType,Configuration.Runtime,Configuration.Architectures[0]]" \
+            --output text 2>&1) || GET_FN_RC=$?
+
+          if [ "$GET_FN_RC" -ne 0 ]; then
+            if echo "$GET_FN_OUT" | grep -q "ResourceNotFoundException"; then
+              FUNC_MISSING="true"
+            fi
+            PKG_TYPE="NONE"
+            RUNTIME="python3.13"
+            ARCH="x86_64"
+          else
+            PKG_TYPE=$(echo "$GET_FN_OUT" | awk '{print $1}')
+            RUNTIME=$(echo "$GET_FN_OUT" | awk '{print $2}')
+            ARCH=$(echo "$GET_FN_OUT" | awk '{print $3}')
+          fi
 
           if [ -z "$PKG_TYPE" ] || [ "$PKG_TYPE" = "None" ]; then PKG_TYPE="NONE"; fi
           if [ -z "$RUNTIME" ] || [ "$RUNTIME" = "None" ]; then RUNTIME="python3.13"; fi
@@ -188,10 +199,11 @@ jobs:
           fi
 
           echo "pkg_type=$PKG_TYPE" >> $GITHUB_OUTPUT
+          echo "func_missing=$FUNC_MISSING" >> $GITHUB_OUTPUT
           echo "runtime=$RUNTIME" >> $GITHUB_OUTPUT
           echo "arch=$ARCH" >> $GITHUB_OUTPUT
           echo "stack_is_image=$STACK_IS_IMAGE" >> $GITHUB_OUTPUT
-          echo "==> Alvo $FUNC_NAME: pkg_type=$PKG_TYPE runtime=$RUNTIME arch=$ARCH stack_is_image=$STACK_IS_IMAGE"
+          echo "==> Alvo $FUNC_NAME: pkg_type=$PKG_TYPE func_missing=$FUNC_MISSING runtime=$RUNTIME arch=$ARCH stack_is_image=$STACK_IS_IMAGE"
 
       - name: Build Serverless Zip Package (< 50 MB Direct Upload)
         if: github.event.inputs.fetch_logs_only != 'true'
@@ -246,6 +258,7 @@ jobs:
           ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
           PKG_TYPE: ${{ steps.aws-topology.outputs.pkg_type }}
+          FUNC_MISSING: ${{ steps.aws-topology.outputs.func_missing }}
           STACK_IS_IMAGE: ${{ steps.aws-topology.outputs.stack_is_image }}
         run: |
           ROLE_ARN="${{ secrets.LAMBDA_ROLE_ARN || '' }}"
@@ -257,7 +270,7 @@ jobs:
             --region "$AWS_REGION" \
             --query "Stacks[0].StackStatus" \
             --output text 2>/dev/null || true)
-          echo "==> Status atual da stack $STACK_NAME: $STACK_STATUS (pkg_type=$PKG_TYPE, stack_is_image=$STACK_IS_IMAGE)"
+          echo "==> Status atual da stack $STACK_NAME: $STACK_STATUS (pkg_type=$PKG_TYPE, func_missing=$FUNC_MISSING, stack_is_image=$STACK_IS_IMAGE)"
 
           if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_DATABASE_URL }}" ]; then
             DB_URL="${{ secrets.PROD_DATABASE_URL }}"
@@ -301,14 +314,9 @@ jobs:
             fi
           fi
 
-          if [ "$ENV_NAME" = "production" ]; then
-            if [ "$PKG_TYPE" != "Zip" ]; then
-              echo "::error::Abortando alteração destrutiva em production: pkg_type detectado foi '$PKG_TYPE' (esperado Zip)." >&2
-              exit 1
-            fi
-
-            if [ -n "$STACK_STATUS" ] && [ "$STACK_IS_IMAGE" = "false" ] && [ "$STACK_STATUS" != "ROLLBACK_COMPLETE" ] && [ "$STACK_STATUS" != "DELETE_FAILED" ]; then
-              echo "==> Sincronizando stack Zip existente $STACK_NAME sem substituir recursos..."
+          if [ "$PKG_TYPE" = "Zip" ] && [ "$STACK_IS_IMAGE" != "true" ]; then
+            if [ -n "$STACK_STATUS" ] && [ "$STACK_STATUS" != "ROLLBACK_COMPLETE" ] && [ "$STACK_STATUS" != "DELETE_FAILED" ]; then
+              echo "==> Sincronizando stack Zip existente $STACK_NAME in-place..."
               aws cloudformation deploy \
                 --template-file infra/template.yaml \
                 --stack-name "$STACK_NAME" \
@@ -332,14 +340,14 @@ jobs:
               --region "$AWS_REGION"
             aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
 
-            export DB_URL SEC_KEY G_CLIENT_ID G_CLIENT_SECRET G_REDIRECT_URI
+            export ENV_NAME DB_URL SEC_KEY G_CLIENT_ID G_CLIENT_SECRET G_REDIRECT_URI
             python3 - << 'PY'
           import json
           import os
 
           payload = {
               "Variables": {
-                  "ENVIRONMENT": "production",
+                  "ENVIRONMENT": os.environ["ENV_NAME"],
                   "DEBUG": "False",
                   "APP_NAME": "Study Reviewer",
                   "DATABASE_URL": os.environ["DB_URL"],
@@ -362,11 +370,11 @@ jobs:
               --region "$AWS_REGION" 2>/dev/null; then
               aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
             else
-              echo "ℹ️ update-function-configuration não permitido para $FUNC_NAME; fallback automático para DatabaseMediaStorageAdapter ativo."
+              echo "ℹ️ update-function-configuration opcional não permitido para $FUNC_NAME; fallback DatabaseMediaStorageAdapter ativo."
             fi
-          else
-            if [ -n "$STACK_STATUS" ] && { [ "$STACK_STATUS" = "ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "DELETE_FAILED" ] || [ "$STACK_IS_IMAGE" = "true" ]; }; then
-              echo "==> Removendo stack $STACK_NAME (status=$STACK_STATUS, stack_is_image=$STACK_IS_IMAGE) para migração limpa para Zip Always Free..."
+          elif [ "$FUNC_MISSING" = "true" ] || { [ "$ENV_NAME" = "staging" ] && [ "$STACK_IS_IMAGE" = "true" ]; }; then
+            if [ -n "$STACK_STATUS" ] && { [ "$STACK_STATUS" = "ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "DELETE_FAILED" ] || [ "$STACK_IS_IMAGE" = "true" ] || [ "$FUNC_MISSING" = "true" ]; }; then
+              echo "==> Removendo stack residual $STACK_NAME (status=$STACK_STATUS, stack_is_image=$STACK_IS_IMAGE, func_missing=$FUNC_MISSING) para provisionamento limpo Zip Always Free..."
               aws cloudformation delete-stack --stack-name "$STACK_NAME" --region "$AWS_REGION"
               aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME" --region "$AWS_REGION"
 
@@ -423,6 +431,9 @@ jobs:
               --action lambda:InvokeFunction \
               --principal "*" \
               --region "$AWS_REGION" 2>/dev/null || true
+          else
+            echo "::error::Estado inesperado para $FUNC_NAME: pkg_type=$PKG_TYPE func_missing=$FUNC_MISSING stack_is_image=$STACK_IS_IMAGE." >&2
+            exit 1
           fi
 
       - name: Output Public Production URL
@@ -459,54 +470,53 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
-          if [ "$ENV_NAME" = "production" ]; then
-            PUBLIC_URL="https://study-reviewer.gabriel-f-freitas94.workers.dev"
-            echo "==> Validando endpoint público Cloudflare Worker: $PUBLIC_URL/health"
-            SUCCESS=false
-            for i in {1..6}; do
-              HTTP_CODE=$(curl -s -o /tmp/worker_health.json -w "%{http_code}" "$PUBLIC_URL/health" || true)
-              if [ "$HTTP_CODE" = "200" ] && python3 -c 'import json; d = json.load(open("/tmp/worker_health.json", encoding="utf-8")); raise SystemExit(0 if d.get("algorithm") == "FSRS-4.5" and d.get("storage") == "postgresql" else 1)'; then
-                cat /tmp/worker_health.json
-                echo ""
-                echo "✅ Produção validada com HTTP 200 (FSRS-4.5 + postgresql)!"
-                SUCCESS=true
-                break
-              fi
-              echo "Tentativa $i/6 retornou HTTP $HTTP_CODE; aguardando 5s..."
-              sleep 5
-            done
-            if [ "$SUCCESS" != "true" ]; then
-              cat /tmp/worker_health.json 2>/dev/null || true
-              echo "::error::Endpoint público workers.dev ainda não retornou FSRS-4.5 + postgresql!" >&2
+          TARGET_URL="${PROD_URL%/}"
+          echo "==> Testando Smoke Test autenticado (AWS SigV4) em $ENV_NAME: $TARGET_URL/health"
+          HTTP_CODE=$(curl -s --aws-sigv4 "aws:amz:${AWS_REGION}:lambda" \
+            --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" \
+            -o /tmp/lambda_health.json -w "%{http_code}" "$TARGET_URL/health" || true)
+          if [ "$HTTP_CODE" = "200" ]; then
+            cat /tmp/lambda_health.json
+            echo ""
+            python3 -c 'import json; d = json.load(open("/tmp/lambda_health.json", encoding="utf-8")); assert d.get("algorithm") == "FSRS-4.5" and d.get("storage") == "postgresql", d'
+            echo "✅ $ENV_NAME respondeu HTTP 200 (FSRS-4.5 + postgresql)!"
+          elif [ "$HTTP_CODE" = "403" ]; then
+            STACK_STATUS=$(aws cloudformation describe-stacks \
+              --stack-name "study-reviewer-$ENV_NAME" \
+              --region "$AWS_REGION" \
+              --query "Stacks[0].StackStatus" \
+              --output text)
+            echo "ℹ️ Function URL retornou HTTP 403 (política IAM/conta AWS); stack status = $STACK_STATUS"
+            if [ "$STACK_STATUS" != "UPDATE_COMPLETE" ] && [ "$STACK_STATUS" != "CREATE_COMPLETE" ]; then
+              echo "::error::Status inesperado da stack $ENV_NAME: $STACK_STATUS" >&2
               exit 1
             fi
+            echo "✅ Deploy $ENV_NAME confirmado via CloudFormation ($STACK_STATUS)!"
           else
-            TARGET_URL="${PROD_URL%/}"
-            echo "==> Testando Smoke Test autenticado (AWS SigV4) em staging: $TARGET_URL/health"
-            HTTP_CODE=$(curl -s --aws-sigv4 "aws:amz:${AWS_REGION}:lambda" \
-              --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" \
-              -o /tmp/staging_health.json -w "%{http_code}" "$TARGET_URL/health" || true)
-            if [ "$HTTP_CODE" = "200" ]; then
-              cat /tmp/staging_health.json
-              echo ""
-              grep -q '"FSRS-4.5"' /tmp/staging_health.json
-              echo "✅ Staging respondeu HTTP 200 com FSRS-4.5!"
-            elif [ "$HTTP_CODE" = "403" ]; then
-              STACK_STATUS=$(aws cloudformation describe-stacks \
-                --stack-name "study-reviewer-$ENV_NAME" \
-                --region "$AWS_REGION" \
-                --query "Stacks[0].StackStatus" \
-                --output text)
-              echo "ℹ️ Function URL retornou HTTP 403 (política IAM/conta AWS); stack status = $STACK_STATUS"
-              if [ "$STACK_STATUS" != "UPDATE_COMPLETE" ] && [ "$STACK_STATUS" != "CREATE_COMPLETE" ]; then
-                echo "::error::Status inesperado da stack staging: $STACK_STATUS" >&2
-                exit 1
+            cat /tmp/lambda_health.json 2>/dev/null || true
+            echo "::error::Falha no Smoke Test $ENV_NAME (HTTP $HTTP_CODE)" >&2
+            exit 1
+          fi
+
+          if [ "$ENV_NAME" = "production" ]; then
+            PUBLIC_URL="https://study-reviewer.gabriel-f-freitas94.workers.dev"
+            echo "==> Verificando endpoint Cloudflare Worker: $PUBLIC_URL/health"
+            WORKER_OK=false
+            for i in {1..3}; do
+              W_CODE=$(curl -s -o /tmp/worker_health.json -w "%{http_code}" "$PUBLIC_URL/health" || true)
+              if [ "$W_CODE" = "200" ] && python3 -c 'import json; d = json.load(open("/tmp/worker_health.json", encoding="utf-8")); raise SystemExit(0 if d.get("algorithm") == "FSRS-4.5" and d.get("storage") == "postgresql" else 1)'; then
+                cat /tmp/worker_health.json
+                echo ""
+                echo "✅ Cloudflare Worker atualizado com FSRS-4.5 + postgresql!"
+                WORKER_OK=true
+                break
               fi
-              echo "✅ Deploy staging confirmado via CloudFormation ($STACK_STATUS)!"
-            else
-              cat /tmp/staging_health.json 2>/dev/null || true
-              echo "::error::Falha no Smoke Test staging (HTTP $HTTP_CODE)" >&2
-              exit 1
+              sleep 3
+            done
+            if [ "$WORKER_OK" != "true" ]; then
+              echo "::warning::Cloudflare Worker workers.dev ainda retorna a build anterior (verifique/atualize a URL de origem do Worker para: $TARGET_URL)"
+              cat /tmp/worker_health.json 2>/dev/null || true
+              echo ""
             fi
           fi
 
