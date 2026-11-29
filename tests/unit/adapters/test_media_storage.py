@@ -192,18 +192,29 @@ async def test_database_media_storage_adapter_crud_upsert_and_lgpd_cleanup() -> 
 
 
 def test_get_media_storage_factory(tmp_path: Path) -> None:
-    """Verifica fábrica get_media_storage alternando local e database (Neon/SQLite)."""
+    """Verifica fábrica get_media_storage alternando local, database e auto-detecção."""
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     session = sessionmaker(bind=engine)()
     try:
         with patch("src.adapters.storage.media_storage.settings") as mock_settings:
-            mock_settings.MEDIA_STORAGE_BACKEND = "local"
             mock_settings.LOCAL_MEDIA_DIR = str(tmp_path)
+
+            mock_settings.MEDIA_STORAGE_BACKEND = "local"
+            mock_settings.ENVIRONMENT = "production"
             assert isinstance(get_media_storage(db=session), LocalMediaStorageAdapter)
 
             mock_settings.MEDIA_STORAGE_BACKEND = "database"
+            mock_settings.ENVIRONMENT = "development"
             adapter = get_media_storage(db=session)
             assert isinstance(adapter, DatabaseMediaStorageAdapter)
             assert adapter.backend_name == "database"
+
+            mock_settings.MEDIA_STORAGE_BACKEND = ""
+            mock_settings.ENVIRONMENT = "production"
+            assert isinstance(get_media_storage(db=session), DatabaseMediaStorageAdapter)
+
+            mock_settings.MEDIA_STORAGE_BACKEND = ""
+            mock_settings.ENVIRONMENT = "development"
+            assert isinstance(get_media_storage(db=session), LocalMediaStorageAdapter)
     finally:
         session.close()

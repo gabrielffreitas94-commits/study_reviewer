@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # Storage de Mídia ('database' em produção/staging no Neon PostgreSQL ou 'local' em dev/testes)
-    MEDIA_STORAGE_BACKEND: str = "local"
+    MEDIA_STORAGE_BACKEND: str = ""
     LOCAL_MEDIA_DIR: str = ".local_media"
 
     # CORS Configuration
