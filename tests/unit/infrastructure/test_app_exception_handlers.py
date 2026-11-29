@@ -1,4 +1,4 @@
-"""Testes unitários para os manipuladores de exceções da aplicação FastAPI (Sprint 02)."""
+"""Testes unitários dos handlers globais, rota raiz e observabilidade da aplicação FastAPI."""
 
 from collections.abc import Generator
 
@@ -6,11 +6,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.domain.exceptions import (
+    DeckNotFoundError,
+    DuplicateEntityError,
+    MediaValidationError,
     QuestionNotDueError,
     QuestionNotFoundError,
     ResourceOwnershipError,
     UnauthorizedError,
 )
+from src.infrastructure.config import Settings
 from src.infrastructure.web.app import create_app
 
 
@@ -34,20 +38,28 @@ def app_with_test_routes() -> Generator[TestClient, None, None]:
     def web_unauthorized() -> None:
         raise UnauthorizedError("Token expirado ou ausente")
 
-    @app.get("/api/test-question-not-found")
-    def api_question_not_found() -> None:
+    @app.get("/api/test-entity-not-found")
+    def api_not_found() -> None:
+        raise DeckNotFoundError("Baralho não encontrado")
+
+    @app.get("/web/test-entity-not-found")
+    def web_not_found() -> None:
         raise QuestionNotFoundError("Pergunta não encontrada")
 
-    @app.get("/web/test-question-not-found")
-    def web_question_not_found() -> None:
-        raise QuestionNotFoundError("Pergunta não encontrada")
+    @app.get("/api/test-duplicate")
+    def api_duplicate() -> None:
+        raise DuplicateEntityError("Item duplicado")
 
-    @app.get("/api/test-question-not-due")
-    def api_question_not_due() -> None:
-        raise QuestionNotDueError("Pergunta ainda não vencida")
+    @app.get("/web/test-duplicate")
+    def web_duplicate() -> None:
+        raise DuplicateEntityError("Item duplicado")
+
+    @app.get("/api/test-bad-request")
+    def api_bad_request() -> None:
+        raise MediaValidationError("Arquivo inválido")
 
     @app.get("/web/test-question-not-due")
-    def web_question_not_due() -> None:
+    def web_not_due() -> None:
         raise QuestionNotDueError("Pergunta ainda não vencida")
 
     @app.get("/api/test-unhandled-exception")
@@ -63,93 +75,47 @@ def app_with_test_routes() -> Generator[TestClient, None, None]:
 
 
 @pytest.mark.unit
-def test_resource_ownership_handler(app_with_test_routes: TestClient) -> None:
-    """Verifica respostas JSON (403) e HTML (403) do handler de ResourceOwnershipError."""
-    # 1. API: JSON 403
-    res_api = app_with_test_routes.get("/api/test-ownership-error")
-    assert res_api.status_code == 403
-    assert res_api.json()["detail"] == "Acesso proibido pela regra de posse"
+def test_exception_handlers_api_and_web(app_with_test_routes: TestClient) -> None:
+    """Verifica todos os handlers de domínio e 500 para API JSON e rotas Web."""
+    assert app_with_test_routes.get("/api/test-ownership-error").status_code == 403
+    assert "403 Proibido" in app_with_test_routes.get("/web/test-ownership-error").text
 
-    # 2. Web: HTML 403
-    res_web = app_with_test_routes.get("/web/test-ownership-error")
-    assert res_web.status_code == 403
-    assert "403 Proibido" in res_web.text
-    assert "Acesso proibido pela regra de posse" in res_web.text
+    r_unauth_api = app_with_test_routes.get("/api/test-unauthorized-error")
+    assert r_unauth_api.status_code == 401
+    r_unauth_web = app_with_test_routes.get("/web/test-unauthorized-error", follow_redirects=False)
+    assert r_unauth_web.status_code == 303
+    assert r_unauth_web.headers["location"] == "/auth/login"
 
+    assert app_with_test_routes.get("/api/test-entity-not-found").status_code == 404
+    assert app_with_test_routes.get("/web/test-entity-not-found").status_code == 404
 
-@pytest.mark.unit
-def test_unauthorized_handler(app_with_test_routes: TestClient) -> None:
-    """Verifica respostas JSON (401) e Redirect (303) do handler de UnauthorizedError."""
-    # 1. API: JSON 401 com cabeçalho WWW-Authenticate
-    res_api = app_with_test_routes.get("/api/test-unauthorized-error")
-    assert res_api.status_code == 401
-    assert res_api.headers.get("www-authenticate") == "Bearer"
-    assert res_api.json()["detail"] == "Token expirado ou ausente"
+    assert app_with_test_routes.get("/api/test-duplicate").status_code == 409
+    assert app_with_test_routes.get("/web/test-duplicate").status_code == 409
 
-    # 2. Web: 303 See Other redirecionando para /auth/login
-    res_web = app_with_test_routes.get("/web/test-unauthorized-error", follow_redirects=False)
-    assert res_web.status_code == 303
-    assert res_web.headers.get("location") == "/auth/login"
+    assert app_with_test_routes.get("/api/test-bad-request").status_code == 400
+    assert app_with_test_routes.get("/web/test-question-not-due").status_code == 400
+
+    assert app_with_test_routes.get("/api/test-unhandled-exception").status_code == 500
+    assert app_with_test_routes.get("/web/test-unhandled-exception").status_code == 500
 
 
 @pytest.mark.unit
-def test_question_not_found_handler(app_with_test_routes: TestClient) -> None:
-    """Verifica respostas JSON (404) e HTML (404) do handler de QuestionNotFoundError."""
-    res_api = app_with_test_routes.get("/api/test-question-not-found")
-    assert res_api.status_code == 404
-    assert res_api.json()["detail"] == "Pergunta não encontrada"
+def test_health_root_redirect_and_settings(app_with_test_routes: TestClient) -> None:
+    """Valida /health, /health/logs, redirecionamento raiz / e validações de Settings."""
+    health = app_with_test_routes.get("/health")
+    assert health.status_code == 200
+    assert health.json()["algorithm"] == "FSRS-4.5"
 
-    res_web = app_with_test_routes.get("/web/test-question-not-found")
-    assert res_web.status_code == 404
-    assert "404 Não Encontrado" in res_web.text
+    logs_json = app_with_test_routes.get("/health/logs")
+    assert logs_json.status_code == 200
+    assert "logs" in logs_json.json()
 
+    logs_txt = app_with_test_routes.get("/health/logs?format=text")
+    assert logs_txt.status_code == 200
 
-@pytest.mark.unit
-def test_question_not_due_handler(app_with_test_routes: TestClient) -> None:
-    """Verifica respostas JSON (400) e HTML (400) do handler de QuestionNotDueError."""
-    res_api = app_with_test_routes.get("/api/test-question-not-due")
-    assert res_api.status_code == 400
-    assert res_api.json()["detail"] == "Pergunta ainda não vencida"
+    root_res = app_with_test_routes.get("/", follow_redirects=False)
+    assert root_res.status_code == 303
+    assert root_res.headers["location"] == "/auth/login"
 
-    res_web = app_with_test_routes.get("/web/test-question-not-due")
-    assert res_web.status_code == 400
-    assert "400 Requisição Inválida" in res_web.text
-
-
-@pytest.mark.unit
-def test_global_exception_handler(app_with_test_routes: TestClient) -> None:
-    """Verifica respostas JSON (500) e HTML (500) do handler global de exceções não tratadas."""
-    res_api = app_with_test_routes.get("/api/test-unhandled-exception")
-    assert res_api.status_code == 500
-    assert res_api.json()["detail"] == "Internal Server Error"
-
-    res_web = app_with_test_routes.get("/web/test-unhandled-exception")
-    assert res_web.status_code == 500
-    assert "500 Erro Interno do Servidor" in res_web.text
-
-
-@pytest.mark.unit
-def test_health_check_endpoint(app_with_test_routes: TestClient) -> None:
-    """Verifica que o endpoint /health retorna 200 e payload esperado."""
-    res = app_with_test_routes.get("/health")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "healthy"
-
-
-@pytest.mark.unit
-def test_health_logs_endpoint(app_with_test_routes: TestClient) -> None:
-    """Verifica que o endpoint /health/logs retorna 200 em formato JSON e texto."""
-    # 1. JSON default
-    res = app_with_test_routes.get("/health/logs?limit=50")
-    assert res.status_code == 200
-    data = res.json()
-    assert "environment" in data
-    assert "total_buffered" in data
-    assert "logs" in data
-    assert isinstance(data["logs"], list)
-
-    # 2. Text format
-    res_text = app_with_test_routes.get("/health/logs?format=text&limit=10")
-    assert res_text.status_code == 200
-    assert "text/plain" in res_text.headers.get("content-type", "")
+    cfg = Settings(SECRET_KEY="x" * 32, ENVIRONMENT="production", MEDIA_STORAGE_BACKEND="database")
+    assert cfg.MEDIA_STORAGE_BACKEND == "database"

@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Study Reviewer — Infraestrutura Serverless 100% Sempre Gratuita (R$ 0,00 / Always Free)
+  (AWS Lambda Zip + Function URL + Neon PostgreSQL Free Tier — Zero S3, Zero ECR)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: staging
+    Description: 'Nome do ambiente de implantacao (staging ou production)'
+
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: 'URL de conexao do PostgreSQL Serverless (Neon Free Plan)'
+
+  RedisUrl:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: 'URL de conexao opcional'
+
+  SecretKey:
+    Type: String
+    NoEcho: true
+    Description: 'Chave de 32 bytes para criptografia AES-256-GCM das sessoes'
+
+  GoogleClientId:
+    Type: String
+    Default: ""
+    Description: 'Google OAuth Client ID para autenticacao'
+
+  GoogleClientSecret:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: 'Google OAuth Client Secret'
+
+  GoogleRedirectUri:
+    Type: String
+    Default: ""
+    Description: 'URI de redirecionamento do Google OAuth (opcional; inferida se omitida)'
+
+  LambdaRoleArn:
+    Type: String
+    Default: ""
+    Description: 'ARN da Role IAM de execucao do Lambda (se omitido, sera criada pelo template)'
+
+Conditions:
+  CreateLambdaRole: !Equals [!Ref LambdaRoleArn, ""]
+
+Resources:
+  # 1. IAM Role para Execucao da Funcao Lambda com Permissoes Minimas (Always Free)
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateLambdaRole
+    Properties:
+      RoleName: !Sub 'study-reviewer-lambda-role-${EnvironmentName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # 2. Funcao AWS Lambda Executando o Study Reviewer via Zip Direto (< 50 MB, Zero ECR/S3)
+  StudyReviewerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'study-reviewer-${EnvironmentName}'
+      Description: 'Backend Study Reviewer FastAPI (Serverless Zip Always Free — FSRS-4.5 & Zero IA)'
+      Runtime: python3.13
+      Handler: lambda_handler.handler
+      Architectures:
+        - x86_64
+      Code:
+        ZipFile: |
+          def handler(event, context):
+              return {"statusCode": 200, "body": "bootstrapping"}
+      Role: !If [CreateLambdaRole, !GetAtt LambdaExecutionRole.Arn, !Ref LambdaRoleArn]
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref EnvironmentName
+          DEBUG: "False"
+          APP_NAME: "Study Reviewer"
+          DATABASE_URL: !Ref DatabaseUrl
+          REDIS_URL: !Ref RedisUrl
+          SECRET_KEY: !Ref SecretKey
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+          GOOGLE_REDIRECT_URI: !Ref GoogleRedirectUri
+          MEDIA_STORAGE_BACKEND: "database"
+      Tags:
+        - Key: Project
+          Value: StudyReviewer
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # 3. Lambda Function URL (Endpoint HTTPS Gratuito — Sem ALB)
+  StudyReviewerFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt StudyReviewerFunction.Arn
+      AuthType: NONE
+      Cors:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - HEAD
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Requested-With
+        AllowCredentials: false
+
+  # 4. Permissao Publica para Invocacao da Function URL
+  StudyReviewerFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: StudyReviewerFunctionUrl
+    Properties:
+      FunctionName: !Ref StudyReviewerFunction
+      FunctionUrlAuthType: NONE
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+
+  # 5. Permissao Publica Global para Invocacao da Funcao Lambda
+  StudyReviewerFunctionPublicInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref StudyReviewerFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+
+Outputs:
+  ProductionUrl:
+    Description: 'URL HTTPS do Study Reviewer na AWS Lambda (R$ 0,00 Always Free)'
+    Value: !GetAtt StudyReviewerFunctionUrl.FunctionUrl

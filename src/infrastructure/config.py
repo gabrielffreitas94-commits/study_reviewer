@@ -20,17 +20,27 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"  # noqa: S104
     PORT: int = 8000
 
-    # Redis Cache & Efêmero (opcional, local)
+    # Google OAuth 2.0 / OIDC
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = ""
+
+    # Redis Cache & Efêmero (opcional)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # CORS Configuration (somente origens locais)
+    # Storage de Mídia ('database' em produção/staging no Neon PostgreSQL ou 'local' em dev/testes)
+    MEDIA_STORAGE_BACKEND: str = ""
+    LOCAL_MEDIA_DIR: str = ".local_media"
+
+    # CORS Configuration
     CORS_ALLOWED_ORIGINS: list[str] = [
         "http://localhost:8000",
         "http://127.0.0.1:8000",
         "http://localhost:3000",
         "http://localhost:8081",
+        "http://10.0.2.2:8000",
     ]
-    CORS_ALLOW_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    CORS_ALLOW_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$"
 
 
 settings = Settings()

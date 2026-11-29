@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Cartões — {{ deck_name }} — Study Reviewer{% endblock %}
+
+{% block content %}
+<div class="max-w-6xl mx-auto w-full space-y-6">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#785a28]/60 pb-5">
+        <div>
+            <a href="/flashcards" class="text-xs font-cinzel text-[#c89b3c] hover:text-[#f0c869]">← Voltar para Baralhos</a>
+            <h1 class="mt-1 text-2xl font-extrabold font-cinzel text-[#f0c869]">
+                Navegador de Cartões: {{ deck_name }}
+            </h1>
+        </div>
+        <div class="flex items-center gap-2">
+            <a href="/flashcards/decks/{{ deck_id }}/study" class="rpg-btn-gold text-xs px-4 py-2">Estudar Baralho</a>
+            <a href="/flashcards/new?deck_id={{ deck_id }}" class="rpg-btn-bronze text-xs px-4 py-2">+ Novo Cartão</a>
+        </div>
+    </div>
+
+    <!-- Filtros -->
+    <form method="GET" action="/flashcards/decks/{{ deck_id }}/cards" class="rpg-panel p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <input name="q" type="text" value="{{ filter_q }}" placeholder="Buscar na frente, verso ou tag..." class="sm:col-span-2 px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+        <select name="state" class="px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+            <option value="">Todos os Estados FSRS</option>
+            {% for st in ['NEW', 'LEARNING', 'REVIEW', 'RELEARNING'] %}
+            <option value="{{ st }}" {% if filter_state == st %}selected{% endif %}>{{ st }}</option>
+            {% endfor %}
+        </select>
+        <div class="flex gap-2">
+            <select name="suspended" class="flex-1 px-3 py-2 rounded-lg bg-[#0c0908] border border-[#785a28] text-sm text-[#f5ebd6]">
+                <option value="">Ativos e Suspensos</option>
+                <option value="false" {% if filter_suspended == 'false' %}selected{% endif %}>Somente Ativos</option>
+                <option value="true" {% if filter_suspended == 'true' %}selected{% endif %}>Somente Suspensos</option>
+            </select>
+            <button type="submit" class="rpg-btn-gold text-xs px-4 py-2">Filtrar</button>
+        </div>
+    </form>
+
+    <!-- Tabela do Acervo -->
+    <div class="rpg-panel overflow-x-auto">
+        <table class="min-w-full divide-y divide-[#785a28]/40 text-left text-sm">
+            <thead class="bg-[#1c1612] text-xs font-cinzel uppercase text-[#a39276]">
+                <tr>
+                    <th class="px-4 py-3">Frente</th>
+                    <th class="px-4 py-3">Verso</th>
+                    <th class="px-4 py-3">Estado</th>
+                    <th class="px-4 py-3">Estab.</th>
+                    <th class="px-4 py-3">Vencimento</th>
+                    <th class="px-4 py-3 text-right">Ações</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-[#785a28]/20">
+                {% if cards %}
+                    {% for c in cards %}
+                    <tr class="hover:bg-[#1c1612]/50">
+                        <td class="px-4 py-3 text-[#f5ebd6] max-w-xs truncate">
+                            {{ c.front_text or '(Mídia)' }}
+                            {% if c.front_media %}<span class="text-xs text-[#c89b3c]">[+{{ c.front_media|length }} mídia]</span>{% endif %}
+                        </td>
+                        <td class="px-4 py-3 text-[#a39276] max-w-xs truncate">{{ c.back_text or '(Mídia)' }}</td>
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            <span class="px-2 py-0.5 rounded font-mono text-xs font-bold bg-[#251c14] border border-[#785a28] text-[#f0c869]">
+                                {{ 'SUSPENSO' if c.is_suspended else c.state }}
+                            </span>
+                        </td>
+                        <td class="px-4 py-3 font-mono text-xs text-[#f5ebd6]">{{ c.stability | round(1) }}d</td>
+                        <td class="px-4 py-3 font-mono text-xs text-[#a39276]">{{ c.due_at.strftime('%d/%m/%Y') }}</td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                            <button type="button" onclick="toggleSuspendBrowser('{{ c.id }}')" class="text-xs font-cinzel text-amber-300 hover:text-amber-200">
+                                {{ 'Reativar' if c.is_suspended else 'Suspender' }}
+                            </button>
+                            <button type="button" onclick="deleteCardBrowser('{{ c.id }}')" class="text-xs font-cinzel text-rose-400 hover:text-rose-300">
+                                Excluir
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                {% else %}
+                    <tr>
+                        <td colspan="6" class="px-4 py-10 text-center text-[#a39276] font-tome">
+                            Nenhum flashcard encontrado com esses filtros.
+                        </td>
+                    </tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</div>
+<script src="/static/js/flashcards_studio.js"></script>
+{% endblock %}

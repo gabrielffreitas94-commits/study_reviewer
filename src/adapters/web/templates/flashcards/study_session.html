@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block title %}Estudar {{ session_data.deck_name }} — Study Reviewer{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto w-full">
+    <div id="flashcard-study-container">
+        {% include "flashcards/_study_card_partial.html" %}
+    </div>
+</div>
+<script src="/static/js/flashcards_studio.js"></script>
+{% endblock %}

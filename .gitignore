@@ -79,3 +79,7 @@ mobile/pubspec.lock
 
 # Binaries
 bin/
+
+# Local Media Storage (dev/tests)
+.local_media/
+study_reviewer_workspace.zip

@@ -2,97 +2,53 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Study Reviewer** é uma aplicação web **100% local e offline** de revisão ativa e repetição espaçada (SRS), construída com **FastAPI**, **Jinja2**, **HTMX**, **Tailwind CSS** e **SQLAlchemy** seguindo os princípios da **Clean Architecture**.
+**Study Reviewer** é uma plataforma web de revisão ativa e repetição espaçada movida pelo algoritmo **Anki FSRS-4.5** (*Zero IA*), construída com **FastAPI**, **Jinja2**, **HTMX**, **Tailwind CSS**, **SQLAlchemy**, **Google OAuth 2.0**, **AWS Lambda Zip (Always Free, Zero S3/ECR)**, **Cloudflare Workers Free** e **PostgreSQL (Neon Free Tier) / SQLite** segundo a **Clean Architecture**.
 
-O sistema combina:
-- **Códice de Habilidades (Árvore de Estudos RPG):** Canvas interativo de nós e pré-requisitos, com **Tomo do Nó** (editor Markdown, materiais anexados, arena SRS de 4 níveis e importação em lote via JSON).
-- **Provações Diárias (Perguntas Abertas SRS):** Repetição espaçada determinística (`[1, 7, 15, 30, 60, 90, 180]` dias) com modos **Responder por Escrito** (`WRITTEN_SELF_REVIEW`) para comparação com o gabarito e **Gabarito Direto** (`MANUAL`), além de edição inline.
-- **Flashcards em Pool Contínua:** Rotação contínua com Gap Indexing, flip 3D client-side instantâneo e atalhos de teclado.
-- **Biblioteca de Materiais:** Cadastro de anotações e extração local de texto de arquivos `.pdf`, `.docx`, `.txt` e `.md`.
-- **Crônicas & Atributos (Hub de Desempenho):** Métricas de retenção madura, histórico imutável de revisões e exportação LGPD em **JSON** e **CSV**.
-- **Autenticação Local & Segurança:** Cadastro e login locais sem dependências externas, cookies `HttpOnly` / Bearer tokens cifrados com **AES-256-GCM** e sanitização contra XSS (`nh3`).
+## Recursos Principais
+
+- **🃏 Flashcards Estilo Anki (FSRS-4.5):**
+  - Baralhos e sub-baralhos hierárquicos (`Pai::Filho`) com contadores *Novos / Aprendendo / Revisar* e cotas diárias configuráveis.
+  - Cartões Frente/Verso com Markdown + LaTeX, upload ou colagem (`Ctrl+V`) de imagens, gravação de áudio no navegador (`MediaRecorder`) e autoplay.
+  - Atalhos de estudo (`Espaço` revelar, `1–4` Errei/Difícil/Bom/Fácil com preview de intervalo, `R` repetir áudio, `E` editar inline, `@` suspender, `Ctrl+Z` desfazer).
+  - Criação unitária, importação em lote CSV/TSV e importação de pacotes **Anki `.apkg`** (incluindo `collection.anki21b` zstd e mídias embutidas).
+- **⚔️ Códice de Habilidades (Árvore RPG):**
+  - Canvas interativo em grafo DAG com pré-requisitos e níveis `0..6` derivados da estabilidade $S$ do FSRS-4.5.
+  - Tomo Teórico Markdown, extração local de materiais (`.pdf`, `.docx`, `.txt`, `.md`) e Modo Treino Livre.
+- **🔥 Provações Abertas (`/questions/study`) & 🏆 Crônicas (`/performance`):**
+  - Fila FSRS unificada de perguntas discursivas, métricas de Retenção Real, maturidade ($\ge 21$ dias), previsão de 7 dias, auditoria imutável e exportação **LGPD (CSV/JSON)**.
 
 ---
 
 ## Arquitetura do Projeto
 
-O código segue a separação estrita em camadas concêntricas descrita em [ADR-001](docs/adrs/ADR-001-clean-architecture-layering.md) e [ADR-010](docs/adrs/ADR-010-local-offline-auth-and-workspace-architecture.md):
+Consulte [ADR-001](docs/adrs/ADR-001-clean-architecture-layering.md) e [ADR-011](docs/adrs/ADR-011-anki-fsrs-s3-zero-ai-architecture.md).
 
 ```text
 src/
-├── domain/           # Entidades, exceções, protocolos e serviços em Python puro
-├── application/      # Casos de uso agnósticos e DTOs
-├── adapters/         # Controladores Web (Jinja2/HTMX), API REST, repositórios e assets estáticos
-└── infrastructure/   # Configuração, banco (SQLite/PostgreSQL), segurança AES-256-GCM e logging
+├── domain/           # Entidades puras, exceções e motor FSRS-4.5
+├── application/      # Casos de uso, DTOs e portas (repositórios e IMediaStorage)
+├── adapters/         # Controllers FastAPI/HTMX, Storage DB/Local, Repositórios SQLAlchemy
+└── infrastructure/   # Config, DB, Google OAuth, AES-256-GCM, Security Headers, Lambda Mangum
 ```
 
 ---
 
-## Requisitos e Instalação Local
-
-- **Python** `>= 3.13`
-- **[uv](https://docs.astral.sh/uv/)** (recomendado) ou `pip`
-- Banco padrão: **SQLite** local (zero configuração adicional), com suporte opcional a **PostgreSQL** e **Redis** locais.
-
-### 1. Clonar e configurar o ambiente
-
-Com `uv`:
-```bash
-uv sync
-```
-
-Ou com `pip`:
-```bash
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-```
-
-### 2. Variáveis de Ambiente
-
-Copie `.env.example` para `.env` e ajuste conforme necessário (para uso local imediato, o padrão SQLite funciona sem serviços externos):
+## Setup Rápido Local
 
 ```bash
+uv sync --all-extras --dev
+npm install
+npm run build:css
 cp .env.example .env
+uv run alembic upgrade head
+uv run uvicorn src.main:app --reload
 ```
 
-> Em produção ou uso persistente, defina uma `SECRET_KEY` forte com pelo menos 32 bytes.
-
-### 3. Popular dados de demonstração (opcional)
+## Verificação de Qualidade e Cobertura (100%)
 
 ```bash
-python -m scripts.seed_demo
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src tests
+uv run pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=100
 ```
-
-### 4. Iniciar o servidor local
-
-```bash
-uvicorn src.main:app --reload
-```
-
-Acesse `http://localhost:8000` no navegador. Todos os scripts e estilos são servidos localmente pela própria aplicação, sem requisições a CDNs ou APIs externas.
-
----
-
-## Testes, Lint e Verificação de Tipos
-
-```bash
-# Executar suíte de testes
-pytest
-
-# Verificar estilo e lint com Ruff
-ruff check .
-
-# Verificar tipagem estrita com Mypy
-mypy src
-```
-
----
-
-## Documentação e Licenças
-
-- **Especificação do Produto:** [PRD.md](PRD.md)
-- **Decisões Arquiteturais (ADRs):** [docs/adrs/](docs/adrs/)
-- **Licença do Projeto:** [MIT License](LICENSE)
-- **Licenças de Terceiros:** Consulte [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) para detalhes sobre o **HTMX 1.9.12** (BSD-2-Clause) e os ícones vetoriais adaptados de **Game-Icons.net** (CC BY 3.0).

@@ -1,6 +1,6 @@
 # ADR-010: Autenticação Local Offline e Arquitetura de Workspace Autossuficiente
 
-* **Status:** `Aceito`
+* **Status:** `Substituído pelo [ADR-011](ADR-011-anki-fsrs-s3-zero-ai-architecture.md)`
 * **Data:** 2026-11-19
 * **Autor:** Equipe de Arquitetura — Study Reviewer
 * **Contexto Técnico:** [PRD.md](../../PRD.md), [ADR-001](ADR-001-clean-architecture-layering.md), [ADR-007](ADR-007-session-management-aes-256-gcm.md), [ADR-009](ADR-009-audit-logs-and-historical-retention.md)
