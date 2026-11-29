@@ -185,6 +185,7 @@ class DatabaseMediaStorageAdapter:
 def get_media_storage(db: Session = Depends(get_db)) -> IMediaStorage:
     """Fábrica padrão que instancia Banco Relacional (Neon/SQLite) ou Disco Local."""
     backend = settings.MEDIA_STORAGE_BACKEND.strip().lower()
-    if backend == "database":
+    env = settings.ENVIRONMENT.strip().lower()
+    if backend == "database" or (not backend and env in {"production", "staging"}):
         return DatabaseMediaStorageAdapter(session=db)
     return LocalMediaStorageAdapter(base_dir=settings.LOCAL_MEDIA_DIR)

@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   Study Reviewer — Infraestrutura Serverless 100% Sempre Gratuita (R$ 0,00 / Always Free)
-  (AWS Lambda Container Image + Function URL + Neon PostgreSQL Free Tier)
+  (AWS Lambda Zip + Function URL + Neon PostgreSQL Free Tier — Zero S3, Zero ECR)
 
 Parameters:
   EnvironmentName:
@@ -65,27 +65,21 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-      Policies:
-        - PolicyName: !Sub 'ECRImageAccess-${EnvironmentName}'
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - ecr:GetDownloadUrlForLayer
-                  - ecr:BatchGetImage
-                  - ecr:BatchCheckLayerAvailability
-                Resource: !Sub 'arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/study-reviewer'
 
-  # 2. Funcao AWS Lambda Executando o Study Reviewer (Container ECR < 500 MB)
+  # 2. Funcao AWS Lambda Executando o Study Reviewer via Zip Direto (< 50 MB, Zero ECR/S3)
   StudyReviewerFunction:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub 'study-reviewer-${EnvironmentName}'
-      Description: 'Backend Study Reviewer FastAPI (Serverless Always Free — FSRS-4.5 & Zero IA)'
-      PackageType: Image
+      Description: 'Backend Study Reviewer FastAPI (Serverless Zip Always Free — FSRS-4.5 & Zero IA)'
+      Runtime: python3.13
+      Handler: lambda_handler.handler
+      Architectures:
+        - x86_64
       Code:
-        ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/study-reviewer:${EnvironmentName}'
+        ZipFile: |
+          def handler(event, context):
+              return {"statusCode": 200, "body": "bootstrapping"}
       Role: !If [CreateLambdaRole, !GetAtt LambdaExecutionRole.Arn, !Ref LambdaRoleArn]
       MemorySize: 512
       Timeout: 30

@@ -6,7 +6,7 @@
 > - **Motor Anki FSRS-4.5 Unificado:** Implementação pura em Python do algoritmo **FSRS-4.5** (retenção alvo configurável, padrão `0.90`; 4 botões *Errei / Difícil / Bom / Fácil* com preview dinâmico de intervalo) aplicado tanto a **Flashcards** quanto a **Provações Abertas**.
 > - **Sistema de Flashcards Estilo Anki Completo:** Baralhos hierárquicos (`Pai::Filho`), cotas diárias de cartões novos e revisões, cartões Frente/Verso em Markdown/LaTeX com imagens (`Ctrl+V` / arquivo) e gravações de áudio (`MediaRecorder`), edição rápida inline, suspensão, desfazer (*Undo*), navegador de cartões e importação de pacotes `.apkg`.
 > - **Códice de Habilidades (Árvore RPG):** Grafo acíclico dirigido (DAG) com níveis `0..6` derivados da estabilidade $S$ FSRS, modo Treino Livre, Tomo Teórico Markdown e materiais didáticos locais (`.pdf`, `.docx`, `.txt`, `.md`).
-> - **Google OAuth 2.0 & Infraestrutura 100% Always Free (R\$ 0,00):** Autenticação exclusiva via Google OAuth2 / OIDC com cookies AES-256-GCM, deploy em AWS Lambda (Function URL) + Cloudflare Workers Free + Amazon ECR (< 500 MB), Neon PostgreSQL Free Plan e mídia privada na tabela `media_objects`.
+> - **Google OAuth 2.0 & Infraestrutura 100% Always Free (R\$ 0,00):** Autenticação exclusiva via Google OAuth2 / OIDC com cookies AES-256-GCM, deploy em AWS Lambda Zip direto (`Mangum` + Function URL, zero S3 e zero ECR) + Cloudflare Workers Free, Neon PostgreSQL Free Plan e mídia privada na tabela `media_objects`.
 > - **Crônicas & LGPD:** Retenção real (*True Retention*), itens maduros ($\ge 21$ dias), previsão dos próximos 7 dias, auditoria histórica imutável, exportação **CSV/JSON** e exclusão completa de conta.
 
 ---

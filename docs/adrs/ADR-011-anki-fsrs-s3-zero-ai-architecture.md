@@ -39,7 +39,7 @@ Adotamos a seguinte arquitetura em quatro pilares **100% Always Free**:
 * Porta `IMediaStorage` em `src/application/ports/media_storage.py` com dois adaptadores em `src/adapters/storage/media_storage.py`:
   * `DatabaseMediaStorageAdapter`: persiste objetos binários (`LargeBinary`) diretamente na tabela `media_objects` do Neon PostgreSQL Free Tier com `ON DELETE CASCADE` vinculado ao usuário e limpeza explícita na exclusão LGPD de conta, servido por endpoints autenticados (`/api/v1/media/upload` e `/api/v1/media/files/{key}`).
   * `LocalMediaStorageAdapter`: armazenamento em disco `.local_media/` para desenvolvimento/testes com proteção explícita anti-Path Traversal (`resolve().is_relative_to(...)`).
-* Remoção total de `boto3`, `moto`, Amazon S3 e DynamoDB da aplicação e do CloudFormation, reduzindo a imagem Docker/ECR em ~100 MB e garantindo permanência dentro dos limites gratuitos do Amazon ECR (< 500 MB com limpeza automática de imagens antigas/sem tag), AWS Lambda Always Free (1M reqs/mês + 400.000 GB-s/mês) e Cloudflare Workers Free.
+* Remoção total de `boto3`, `moto`, Amazon S3, Amazon ECR e DynamoDB da aplicação e do CloudFormation: empacotamento direto em Zip (< 50 MB) com `Mangum`, garantindo custo zero real na AWS Lambda Always Free (1M reqs/mês + 400.000 GB-s/mês) e Cloudflare Workers Free.
 * Isolamento estrito de posse (`users/{user_id}/...`) imposto em validação de chave, upload, leitura e vínculo ao flashcard.
 
 ---
@@ -47,7 +47,7 @@ Adotamos a seguinte arquitetura em quatro pilares **100% Always Free**:
 ## 3. Consequências
 
 ### Positivas:
-* **Custo R\$ 0,00 Perpétuo (Always Free):** Zero serviços AWS sujeitos a expiração de 12 meses (sem S3, RDS, NAT Gateway, ALB ou Redis gerenciado) e menor imagem de container no Amazon ECR (< 500 MB).
+* **Custo R\$ 0,00 Perpétuo (Always Free):** Zero serviços AWS pagos ou sujeitos a expiração de 12 meses (sem S3, ECR, RDS, NAT Gateway, ALB ou Redis gerenciado) com deploy direto em Lambda Zip (< 50 MB).
 * **Fidelidade Cognitiva Anki FSRS-4.5:** Intervalos adaptativos baseados em estabilidade $S$, dificuldade $D$ e previsibilidade nos 4 botões aumentam a eficiência do estudo diário.
 * **Portabilidade Completa Anki:** Suporte nativo a pacotes `.apkg` (zstd `anki21b` e legados `anki21`/`anki2`), sub-baralhos `Pai::Filho`, mídias embutidas e CSV/TSV.
 * **Arquitetura Enxuta e Segura:** Remoção de código morto e dependências AWS pesadas (`boto3`), bloqueio contra Zip-Slip, Zip-Bomb, Path Traversal e IDOR, com exclusão LGPD completa (`ON DELETE CASCADE`).

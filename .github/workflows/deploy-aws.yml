@@ -82,7 +82,7 @@ jobs:
           cat << EOF > /tmp/deploy_started_comment.md
           ### 🟡 Deploy iniciado para o ambiente: \`$TARGET_ENV\`
 
-          O merge foi concluído e o pipeline de deploy na AWS (**Always Free R\$ 0,00**) já está em andamento.
+          O merge foi concluído e o pipeline serverless **Always Free R\$ 0,00** (Lambda Zip direto + Neon PostgreSQL) está em andamento.
 
           🔍 **Acompanhe a execução em tempo real:**
           👉 [Ver logs da execução no GitHub Actions]($RUN_URL)
@@ -136,114 +136,128 @@ jobs:
           uv run alembic current
           echo "✅ Todas as migrações aplicadas com sucesso no banco Neon ($TARGET_ENV)!"
 
-      - name: Log in to Amazon ECR
+      - name: Inspect Live AWS Lambda & Clean Unused ECR
         if: github.event.inputs.fetch_logs_only != 'true'
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Ensure ECR Repository Exists
-        if: github.event.inputs.fetch_logs_only != 'true'
-        env:
-          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
-        run: |
-          aws ecr describe-repositories --repository-names study-reviewer --region "$AWS_REGION" || \
-          aws ecr create-repository --repository-name study-reviewer --region "$AWS_REGION"
-
-          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-          cat << EOF > /tmp/ecr_repo_policy.json
-          {
-            "Version": "2012-10-17",
-            "Statement": [
-              {
-                "Sid": "LambdaECRImageRetrievalPolicy",
-                "Effect": "Allow",
-                "Principal": {
-                  "Service": "lambda.amazonaws.com"
-                },
-                "Action": [
-                  "ecr:BatchGetImage",
-                  "ecr:GetDownloadUrlForLayer"
-                ],
-                "Condition": {
-                  "StringLike": {
-                    "aws:sourceArn": "arn:aws:lambda:${AWS_REGION}:${ACCOUNT_ID}:function:study-reviewer-*"
-                  }
-                }
-              }
-            ]
-          }
-          EOF
-          aws ecr set-repository-policy \
-            --repository-name study-reviewer \
-            --policy-text file:///tmp/ecr_repo_policy.json \
-            --region "$AWS_REGION" || echo "WARN: set-repository-policy não permitido; mantendo política existente."
-
-      - name: Ensure AWS Lambda Adapter Binary
-        if: github.event.inputs.fetch_logs_only != 'true'
-        run: uv run python scripts/fetch_lambda_adapter.py
-
-      - name: Set up Docker Buildx
-        if: github.event.inputs.fetch_logs_only != 'true'
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build, Tag and Push Container Image to ECR
-        if: github.event.inputs.fetch_logs_only != 'true'
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          TARGET_ENV: ${{ steps.env-resolver.outputs.target_env }}
-          COMMIT_SHA: ${{ github.sha }}
-          BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
-        run: |
-          TAGS=(
-            -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV"
-            -t "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
-          )
-          if [ "$TARGET_ENV" = "production" ]; then
-            TAGS+=(-t "$ECR_REGISTRY/study-reviewer:latest")
-          fi
-
-          for i in 1 2 3; do
-            docker buildx build \
-              --platform linux/amd64 \
-              --provenance=false \
-              --sbom=false \
-              --output type=registry,oci-mediatypes=false \
-              -f Dockerfile.lambda \
-              "${TAGS[@]}" \
-              . && break || {
-              echo "Tentativa $i falhou. Aguardando 5s antes de tentar novamente..."
-              sleep 5
-            }
-          done
-
-          aws ecr batch-get-image \
-            --repository-name study-reviewer \
-            --image-ids imageTag="$TARGET_ENV" \
-            --region "${{ secrets.AWS_REGION || 'sa-east-1' }}" \
-            --query 'images[0].imageManifestMediaType' \
-            --output text || true
-
-      - name: Deploy CloudFormation Stack (Lambda + Function URL — Always Free R$ 0,00)
-        if: github.event.inputs.fetch_logs_only != 'true'
+        id: aws-topology
         env:
           ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
         run: |
-          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-          ROLE_ARN="${{ secrets.LAMBDA_ROLE_ARN || '' }}"
+          echo "==> Removendo repositório ECR ocioso para manter uso em 0 bytes (Always Free)..."
+          aws ecr delete-repository --repository-name study-reviewer --force --region "$AWS_REGION" 2>/dev/null || true
 
-          # CRÍTICO: jamais deletar UPDATE_ROLLBACK_COMPLETE para preservar a FunctionUrl vinculada ao Worker
-          STACK_STATUS=$(aws cloudformation describe-stacks \
+          echo "==> Inspecionando funções Lambda existentes em $AWS_REGION..."
+          for fn in study-reviewer-staging study-reviewer-production study-reviewer study-reviewer-prod; do
+            echo "--- $fn ---"
+            aws lambda get-function \
+              --function-name "$fn" \
+              --region "$AWS_REGION" \
+              --query "Configuration.{FunctionName:FunctionName,PackageType:PackageType,Runtime:Runtime,Handler:Handler,Arch:Architectures[0],LastModified:LastModified}" \
+              --output json 2>&1 || true
+          done
+
+          FUNC_NAME="study-reviewer-$ENV_NAME"
+          PKG_TYPE=$(aws lambda get-function \
+            --function-name "$FUNC_NAME" \
+            --region "$AWS_REGION" \
+            --query "Configuration.PackageType" \
+            --output text 2>/dev/null || echo "NONE")
+          RUNTIME=$(aws lambda get-function \
+            --function-name "$FUNC_NAME" \
+            --region "$AWS_REGION" \
+            --query "Configuration.Runtime" \
+            --output text 2>/dev/null || echo "python3.13")
+          ARCH=$(aws lambda get-function \
+            --function-name "$FUNC_NAME" \
+            --region "$AWS_REGION" \
+            --query "Configuration.Architectures[0]" \
+            --output text 2>/dev/null || echo "x86_64")
+
+          if [ -z "$PKG_TYPE" ] || [ "$PKG_TYPE" = "None" ]; then PKG_TYPE="NONE"; fi
+          if [ -z "$RUNTIME" ] || [ "$RUNTIME" = "None" ]; then RUNTIME="python3.13"; fi
+          if [ -z "$ARCH" ] || [ "$ARCH" = "None" ]; then ARCH="x86_64"; fi
+
+          TMPL_BODY=$(aws cloudformation get-template \
             --stack-name "study-reviewer-$ENV_NAME" \
+            --region "$AWS_REGION" \
+            --output text 2>/dev/null || true)
+          if echo "$TMPL_BODY" | grep -qE 'PackageType:[[:space:]]*Image|"PackageType":[[:space:]]*"Image"'; then
+            STACK_IS_IMAGE="true"
+          else
+            STACK_IS_IMAGE="false"
+          fi
+
+          echo "pkg_type=$PKG_TYPE" >> $GITHUB_OUTPUT
+          echo "runtime=$RUNTIME" >> $GITHUB_OUTPUT
+          echo "arch=$ARCH" >> $GITHUB_OUTPUT
+          echo "stack_is_image=$STACK_IS_IMAGE" >> $GITHUB_OUTPUT
+          echo "==> Alvo $FUNC_NAME: pkg_type=$PKG_TYPE runtime=$RUNTIME arch=$ARCH stack_is_image=$STACK_IS_IMAGE"
+
+      - name: Build Serverless Zip Package (< 50 MB Direct Upload)
+        if: github.event.inputs.fetch_logs_only != 'true'
+        env:
+          ARCH: ${{ steps.aws-topology.outputs.arch }}
+          RUNTIME: ${{ steps.aws-topology.outputs.runtime }}
+        run: |
+          echo "==> Compilando Tailwind CSS estático..."
+          curl -sLo /tmp/tailwindcss "https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.17/tailwindcss-linux-x64"
+          chmod +x /tmp/tailwindcss
+          /tmp/tailwindcss -i src/adapters/web/static/css/input.css -o src/adapters/web/static/css/tailwind.css --minify
+
+          if [ "$ARCH" = "arm64" ]; then
+            PLATFORM_TAG="aarch64-manylinux_2_28"
+          else
+            PLATFORM_TAG="x86_64-manylinux_2_28"
+          fi
+          PY_VER="${RUNTIME#python}"
+          echo "==> Empacotando dependências para Python $PY_VER ($PLATFORM_TAG)..."
+
+          uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements.txt
+          grep -ivE '^(uvloop|watchfiles|websockets|httptools)([=<>!~ ;]|$)' /tmp/requirements.txt > /tmp/reqs_lambda.txt || cp /tmp/requirements.txt /tmp/reqs_lambda.txt
+
+          rm -rf /tmp/lambda_build /tmp/deployment.zip
+          mkdir -p /tmp/lambda_build
+          uv pip install \
+            --target /tmp/lambda_build \
+            --python-platform "$PLATFORM_TAG" \
+            --python-version "$PY_VER" \
+            --only-binary :all: \
+            -r /tmp/reqs_lambda.txt
+
+          cp -r src /tmp/lambda_build/src
+          cat << 'PY' > /tmp/lambda_build/lambda_handler.py
+          from src.main import handler
+
+          __all__ = ["handler"]
+          PY
+
+          find /tmp/lambda_build -type d -name "__pycache__" -exec rm -rf {} + || true
+          (cd /tmp/lambda_build && zip -qr /tmp/deployment.zip .)
+          ls -lh /tmp/deployment.zip
+          ZIP_BYTES=$(stat -c%s /tmp/deployment.zip)
+          if [ "$ZIP_BYTES" -ge 52428800 ]; then
+            echo "::error::Pacote deployment.zip excede o limite de upload direto de 50 MB ($ZIP_BYTES bytes)!" >&2
+            exit 1
+          fi
+
+      - name: Deploy Lambda & CloudFormation Stack (Always Free R$ 0,00)
+        if: github.event.inputs.fetch_logs_only != 'true'
+        env:
+          ENV_NAME: ${{ steps.env-resolver.outputs.target_env }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
+          PKG_TYPE: ${{ steps.aws-topology.outputs.pkg_type }}
+          STACK_IS_IMAGE: ${{ steps.aws-topology.outputs.stack_is_image }}
+        run: |
+          ROLE_ARN="${{ secrets.LAMBDA_ROLE_ARN || '' }}"
+          FUNC_NAME="study-reviewer-$ENV_NAME"
+          STACK_NAME="study-reviewer-$ENV_NAME"
+
+          STACK_STATUS=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
             --region "$AWS_REGION" \
             --query "Stacks[0].StackStatus" \
             --output text 2>/dev/null || true)
-          echo "==> Status atual da stack study-reviewer-$ENV_NAME: $STACK_STATUS"
-          if [ "$STACK_STATUS" = "ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "DELETE_FAILED" ]; then
-            echo "==> Stack study-reviewer-$ENV_NAME está em $STACK_STATUS. Deletando stack com falha inicial..."
-            aws cloudformation delete-stack --stack-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION"
-            aws cloudformation wait stack-delete-complete --stack-name "study-reviewer-$ENV_NAME" --region "$AWS_REGION"
-          fi
+          echo "==> Status atual da stack $STACK_NAME: $STACK_STATUS (pkg_type=$PKG_TYPE, stack_is_image=$STACK_IS_IMAGE)"
 
           if [ "$ENV_NAME" = "production" ] && [ -n "${{ secrets.PROD_DATABASE_URL }}" ]; then
             DB_URL="${{ secrets.PROD_DATABASE_URL }}"
@@ -277,7 +291,7 @@ jobs:
 
           if [ -z "$G_REDIRECT_URI" ]; then
             EXISTING_STACK_URL=$(aws cloudformation describe-stacks \
-              --stack-name "study-reviewer-$ENV_NAME" \
+              --stack-name "$STACK_NAME" \
               --region "$AWS_REGION" \
               --query "Stacks[0].Outputs[?OutputKey=='ProductionUrl'].OutputValue" \
               --output text 2>/dev/null || true)
@@ -287,113 +301,129 @@ jobs:
             fi
           fi
 
-          echo "==> Executando CloudFormation deploy para stack: study-reviewer-$ENV_NAME..."
-          if ! aws cloudformation deploy \
-            --template-file infra/template.yaml \
-            --stack-name "study-reviewer-$ENV_NAME" \
-            --capabilities CAPABILITY_NAMED_IAM \
-            --parameter-overrides \
-                EnvironmentName="$ENV_NAME" \
-                DatabaseUrl="$DB_URL" \
-                RedisUrl="" \
-                SecretKey="$SEC_KEY" \
-                GoogleClientId="$G_CLIENT_ID" \
-                GoogleClientSecret="$G_CLIENT_SECRET" \
-                GoogleRedirectUri="$G_REDIRECT_URI" \
-                LambdaRoleArn="$ROLE_ARN" \
-            --region "$AWS_REGION"; then
-            echo "::error::Falha no CloudFormation deploy. Últimos 20 eventos:"
-            aws cloudformation describe-stack-events \
-              --stack-name "study-reviewer-$ENV_NAME" \
-              --region "$AWS_REGION" \
-              --max-items 15 \
-              --query "StackEvents[?ResourceStatus=='CREATE_FAILED'||ResourceStatus=='UPDATE_FAILED'].[Timestamp,LogicalResourceId,ResourceStatusReason]" \
-              --output table || true
-            exit 1
-          fi
+          if [ "$ENV_NAME" = "production" ]; then
+            if [ "$PKG_TYPE" != "Zip" ]; then
+              echo "::error::Abortando alteração destrutiva em production: pkg_type detectado foi '$PKG_TYPE' (esperado Zip)." >&2
+              exit 1
+            fi
 
-          echo "==> Atualizando código da função Lambda com o digest mais recente do ECR..."
-          aws lambda update-function-code \
-            --function-name "study-reviewer-$ENV_NAME" \
-            --image-uri "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/study-reviewer:${ENV_NAME}" \
-            --region "$AWS_REGION"
-          aws lambda wait function-updated \
-            --function-name "study-reviewer-$ENV_NAME" \
-            --region "$AWS_REGION"
+            if [ -n "$STACK_STATUS" ] && [ "$STACK_IS_IMAGE" = "false" ] && [ "$STACK_STATUS" != "ROLLBACK_COMPLETE" ] && [ "$STACK_STATUS" != "DELETE_FAILED" ]; then
+              echo "==> Sincronizando stack Zip existente $STACK_NAME sem substituir recursos..."
+              aws cloudformation deploy \
+                --template-file infra/template.yaml \
+                --stack-name "$STACK_NAME" \
+                --capabilities CAPABILITY_NAMED_IAM \
+                --parameter-overrides \
+                    EnvironmentName="$ENV_NAME" \
+                    DatabaseUrl="$DB_URL" \
+                    RedisUrl="" \
+                    SecretKey="$SEC_KEY" \
+                    GoogleClientId="$G_CLIENT_ID" \
+                    GoogleClientSecret="$G_CLIENT_SECRET" \
+                    GoogleRedirectUri="$G_REDIRECT_URI" \
+                    LambdaRoleArn="$ROLE_ARN" \
+                --region "$AWS_REGION" || true
+            fi
 
-          echo "==> Garantindo permissões públicas para invocação da Function URL..."
-          aws lambda add-permission \
-            --function-name "study-reviewer-$ENV_NAME" \
-            --statement-id FunctionURLAllowPublicAccess \
-            --action lambda:InvokeFunctionUrl \
-            --principal "*" \
-            --function-url-auth-type NONE \
-            --region "$AWS_REGION" 2>/dev/null || true
+            echo "==> Atualizando código Zip in-place em $FUNC_NAME (sem deletar stack nem alterar URL)..."
+            aws lambda update-function-code \
+              --function-name "$FUNC_NAME" \
+              --zip-file fileb:///tmp/deployment.zip \
+              --region "$AWS_REGION"
+            aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
 
-          aws lambda add-permission \
-            --function-name "study-reviewer-$ENV_NAME" \
-            --statement-id FunctionPublicInvokeBroad \
-            --action lambda:InvokeFunction \
-            --principal "*" \
-            --region "$AWS_REGION" 2>/dev/null || true
-
-      - name: Cleanup Old ECR Images (Free Tier < 500 MB)
-        if: github.event.inputs.fetch_logs_only != 'true'
-        env:
-          AWS_REGION: ${{ secrets.AWS_REGION || 'sa-east-1' }}
-        run: |
-          echo "==> Limpando imagens ECR sem tag para manter uso abaixo de 500 MB Always Free..."
-          UNTAGGED_JSON=$(aws ecr list-images \
-            --repository-name study-reviewer \
-            --region "$AWS_REGION" \
-            --filter tagStatus=UNTAGGED \
-            --query 'imageIds[*]' \
-            --output json 2>/dev/null || echo "[]")
-          if [ "$UNTAGGED_JSON" != "[]" ] && [ -n "$UNTAGGED_JSON" ]; then
-            aws ecr batch-delete-image \
-              --repository-name study-reviewer \
-              --region "$AWS_REGION" \
-              --image-ids "$UNTAGGED_JSON" || true
-          fi
-
-          aws ecr describe-images \
-            --repository-name study-reviewer \
-            --region "$AWS_REGION" \
-            --output json > /tmp/ecr_images.json 2>/dev/null || echo '{"imageDetails":[]}' > /tmp/ecr_images.json
-
-          python3 - << 'PY' || true
+            export DB_URL SEC_KEY G_CLIENT_ID G_CLIENT_SECRET G_REDIRECT_URI
+            python3 - << 'PY'
           import json
           import os
-          import subprocess
 
-          with open("/tmp/ecr_images.json", encoding="utf-8") as fh:
-              details = json.load(fh).get("imageDetails", [])
-          protected = {"production", "staging", "latest"}
-          sha_images = []
-          for img in details:
-              tags = set(img.get("imageTags") or [])
-              if tags & protected:
-                  continue
-              sha_images.append((str(img.get("imagePushedAt", "")), img["imageDigest"]))
-          sha_images.sort(reverse=True)
-          stale = [{"imageDigest": digest} for _, digest in sha_images[2:]]
-          if stale:
-              print(f"Removendo {len(stale)} imagem(ns) SHA antiga(s) do ECR...")
-              subprocess.run(
-                  [
-                      "aws",
-                      "ecr",
-                      "batch-delete-image",
-                      "--repository-name",
-                      "study-reviewer",
-                      "--region",
-                      os.environ["AWS_REGION"],
-                      "--image-ids",
-                      json.dumps(stale),
-                  ],
-                  check=False,
-              )
+          payload = {
+              "Variables": {
+                  "ENVIRONMENT": "production",
+                  "DEBUG": "False",
+                  "APP_NAME": "Study Reviewer",
+                  "DATABASE_URL": os.environ["DB_URL"],
+                  "REDIS_URL": "",
+                  "SECRET_KEY": os.environ["SEC_KEY"],
+                  "GOOGLE_CLIENT_ID": os.environ["G_CLIENT_ID"],
+                  "GOOGLE_CLIENT_SECRET": os.environ["G_CLIENT_SECRET"],
+                  "GOOGLE_REDIRECT_URI": os.environ["G_REDIRECT_URI"],
+                  "MEDIA_STORAGE_BACKEND": "database",
+              }
+          }
+          with open("/tmp/lambda_env.json", "w", encoding="utf-8") as fh:
+              json.dump(payload, fh)
           PY
+            if aws lambda update-function-configuration \
+              --function-name "$FUNC_NAME" \
+              --environment file:///tmp/lambda_env.json \
+              --timeout 30 \
+              --memory-size 512 \
+              --region "$AWS_REGION" 2>/dev/null; then
+              aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
+            else
+              echo "ℹ️ update-function-configuration não permitido para $FUNC_NAME; fallback automático para DatabaseMediaStorageAdapter ativo."
+            fi
+          else
+            if [ -n "$STACK_STATUS" ] && { [ "$STACK_STATUS" = "ROLLBACK_COMPLETE" ] || [ "$STACK_STATUS" = "DELETE_FAILED" ] || [ "$STACK_IS_IMAGE" = "true" ]; }; then
+              echo "==> Removendo stack $STACK_NAME (status=$STACK_STATUS, stack_is_image=$STACK_IS_IMAGE) para migração limpa para Zip Always Free..."
+              aws cloudformation delete-stack --stack-name "$STACK_NAME" --region "$AWS_REGION"
+              aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME" --region "$AWS_REGION"
+
+              aws iam delete-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-name "ECRImageAccess-$ENV_NAME" 2>/dev/null || true
+              aws iam delete-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-name "DynamoDBAccess-$ENV_NAME" 2>/dev/null || true
+              aws iam delete-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-name DynamoDBStudyEventsAccess 2>/dev/null || true
+              aws iam detach-role-policy --role-name "study-reviewer-lambda-role-$ENV_NAME" --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" 2>/dev/null || true
+              aws iam delete-role --role-name "study-reviewer-lambda-role-$ENV_NAME" 2>/dev/null || true
+            fi
+
+            echo "==> Implantando CloudFormation Zip Always Free para stack: $STACK_NAME..."
+            if ! aws cloudformation deploy \
+              --template-file infra/template.yaml \
+              --stack-name "$STACK_NAME" \
+              --capabilities CAPABILITY_NAMED_IAM \
+              --parameter-overrides \
+                  EnvironmentName="$ENV_NAME" \
+                  DatabaseUrl="$DB_URL" \
+                  RedisUrl="" \
+                  SecretKey="$SEC_KEY" \
+                  GoogleClientId="$G_CLIENT_ID" \
+                  GoogleClientSecret="$G_CLIENT_SECRET" \
+                  GoogleRedirectUri="$G_REDIRECT_URI" \
+                  LambdaRoleArn="$ROLE_ARN" \
+              --region "$AWS_REGION"; then
+              echo "::error::Falha no CloudFormation deploy. Últimos eventos:"
+              aws cloudformation describe-stack-events \
+                --stack-name "$STACK_NAME" \
+                --region "$AWS_REGION" \
+                --max-items 15 \
+                --query "StackEvents[?ResourceStatus=='CREATE_FAILED'||ResourceStatus=='UPDATE_FAILED'].[Timestamp,LogicalResourceId,ResourceStatusReason]" \
+                --output table || true
+              exit 1
+            fi
+
+            echo "==> Publicando pacote Zip real (< 50 MB) em $FUNC_NAME..."
+            aws lambda update-function-code \
+              --function-name "$FUNC_NAME" \
+              --zip-file fileb:///tmp/deployment.zip \
+              --region "$AWS_REGION"
+            aws lambda wait function-updated --function-name "$FUNC_NAME" --region "$AWS_REGION"
+
+            aws lambda add-permission \
+              --function-name "$FUNC_NAME" \
+              --statement-id FunctionURLAllowPublicAccess \
+              --action lambda:InvokeFunctionUrl \
+              --principal "*" \
+              --function-url-auth-type NONE \
+              --region "$AWS_REGION" 2>/dev/null || true
+
+            aws lambda add-permission \
+              --function-name "$FUNC_NAME" \
+              --statement-id FunctionPublicInvokeBroad \
+              --action lambda:InvokeFunction \
+              --principal "*" \
+              --region "$AWS_REGION" 2>/dev/null || true
+          fi
 
       - name: Output Public Production URL
         if: github.event.inputs.fetch_logs_only != 'true'
@@ -516,7 +546,7 @@ jobs:
             --region "$AWS_REGION" 2>/dev/null || true
 
       - name: Comment Deployment Failure on PR
-        if: github.event_name == 'pull_request' && github.event.pull_request.merged == true && failure()
+        if: github.event.inputs.fetch_logs_only != 'true' && github.event_name == 'pull_request' && github.event.pull_request.merged == true && failure()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
