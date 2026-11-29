@@ -159,9 +159,15 @@ jobs:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           TARGET_ENV: ${{ steps.env-resolver.outputs.target_env }}
           COMMIT_SHA: ${{ github.sha }}
+          BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
         run: |
           for i in 1 2 3; do
-            docker build -f Dockerfile.lambda -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" . && break || {
+            docker build \
+              --platform linux/amd64 \
+              --provenance=false \
+              --sbom=false \
+              -f Dockerfile.lambda \
+              -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" . && break || {
               echo "Tentativa $i falhou. Aguardando 5s antes de tentar novamente..."
               sleep 5
             }
@@ -258,8 +264,8 @@ jobs:
             aws cloudformation describe-stack-events \
               --stack-name "study-reviewer-$ENV_NAME" \
               --region "$AWS_REGION" \
-              --max-items 20 \
-              --query "StackEvents[?ResourceStatus=='CREATE_FAILED'||ResourceStatus=='UPDATE_FAILED'].[LogicalResourceId,ResourceStatusReason]" \
+              --max-items 15 \
+              --query "StackEvents[?ResourceStatus=='CREATE_FAILED'||ResourceStatus=='UPDATE_FAILED'].[Timestamp,LogicalResourceId,ResourceStatusReason]" \
               --output table || true
             exit 1
           fi
