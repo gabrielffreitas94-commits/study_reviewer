@@ -149,9 +149,42 @@ jobs:
           aws ecr describe-repositories --repository-names study-reviewer --region "$AWS_REGION" || \
           aws ecr create-repository --repository-name study-reviewer --region "$AWS_REGION"
 
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          cat << EOF > /tmp/ecr_repo_policy.json
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "LambdaECRImageRetrievalPolicy",
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "lambda.amazonaws.com"
+                },
+                "Action": [
+                  "ecr:BatchGetImage",
+                  "ecr:GetDownloadUrlForLayer"
+                ],
+                "Condition": {
+                  "StringLike": {
+                    "aws:sourceArn": "arn:aws:lambda:${AWS_REGION}:${ACCOUNT_ID}:function:study-reviewer-*"
+                  }
+                }
+              }
+            ]
+          }
+          EOF
+          aws ecr set-repository-policy \
+            --repository-name study-reviewer \
+            --policy-text file:///tmp/ecr_repo_policy.json \
+            --region "$AWS_REGION" || echo "WARN: set-repository-policy não permitido; mantendo política existente."
+
       - name: Ensure AWS Lambda Adapter Binary
         if: github.event.inputs.fetch_logs_only != 'true'
         run: uv run python scripts/fetch_lambda_adapter.py
+
+      - name: Set up Docker Buildx
+        if: github.event.inputs.fetch_logs_only != 'true'
+        uses: docker/setup-buildx-action@v3
 
       - name: Build, Tag and Push Container Image to ECR
         if: github.event.inputs.fetch_logs_only != 'true'
@@ -161,25 +194,34 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
         run: |
+          TAGS=(
+            -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV"
+            -t "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
+          )
+          if [ "$TARGET_ENV" = "production" ]; then
+            TAGS+=(-t "$ECR_REGISTRY/study-reviewer:latest")
+          fi
+
           for i in 1 2 3; do
-            docker build \
+            docker buildx build \
               --platform linux/amd64 \
               --provenance=false \
               --sbom=false \
+              --output type=registry,oci-mediatypes=false \
               -f Dockerfile.lambda \
-              -t "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" . && break || {
+              "${TAGS[@]}" \
+              . && break || {
               echo "Tentativa $i falhou. Aguardando 5s antes de tentar novamente..."
               sleep 5
             }
           done
 
-          docker tag "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
-          docker push "$ECR_REGISTRY/study-reviewer:$TARGET_ENV"
-          docker push "$ECR_REGISTRY/study-reviewer:$COMMIT_SHA"
-          if [ "$TARGET_ENV" = "production" ]; then
-            docker tag "$ECR_REGISTRY/study-reviewer:$TARGET_ENV" "$ECR_REGISTRY/study-reviewer:latest"
-            docker push "$ECR_REGISTRY/study-reviewer:latest"
-          fi
+          aws ecr batch-get-image \
+            --repository-name study-reviewer \
+            --image-ids imageTag="$TARGET_ENV" \
+            --region "${{ secrets.AWS_REGION || 'sa-east-1' }}" \
+            --query 'images[0].imageManifestMediaType' \
+            --output text || true
 
       - name: Deploy CloudFormation Stack (Lambda + Function URL — Always Free R$ 0,00)
         if: github.event.inputs.fetch_logs_only != 'true'
