@@ -83,7 +83,7 @@ def test_google_oauth_client_flows_and_error_branches() -> None:
         status_code=200,
         json=lambda: {
             "sub": "g-sub-1",
-            "email": "user@gmail.com",
+            "email": "user@example.com",
             "name": "Usuário",
             "picture": "https://img",
         },
@@ -91,7 +91,7 @@ def test_google_oauth_client_flows_and_error_branches() -> None:
     with patch("httpx.Client", return_value=_FakeHttpxClient([ok_token, ok_info])):
         info = client.exchange_code_for_user_info("code-1", "http://cb")
     assert info.sub == "g-sub-1"
-    assert info.email == "user@gmail.com"
+    assert info.email == "user@example.com"
 
     # Erros em exchange_code_for_user_info
     bad_token = SimpleNamespace(status_code=400, text="bad_code")
@@ -107,11 +107,11 @@ def test_google_oauth_client_flows_and_error_branches() -> None:
     # Sucesso e erros em verify_id_token
     ok_id = SimpleNamespace(
         status_code=200,
-        json=lambda: {"aud": "client-123", "sub": "g-sub-2", "email": "b@gmail.com"},
+        json=lambda: {"aud": "client-123", "sub": "g-sub-2", "email": "b@example.com"},
     )
     with patch("httpx.Client", return_value=_FakeHttpxClient([ok_id])):
         info2 = client.verify_id_token("jwt-ok")
-    assert info2.name == "b@gmail.com"
+    assert info2.name == "b@example.com"
 
     bad_id = SimpleNamespace(status_code=400, text="expired")
     with patch("httpx.Client", return_value=_FakeHttpxClient([bad_id])):

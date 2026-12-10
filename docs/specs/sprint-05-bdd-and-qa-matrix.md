@@ -77,7 +77,7 @@ Funcionalidade: Exclusão de Conta pelo Titular via API com Preservação Analí
 
   Cenário: Tentativa de exclusão sem autenticação ou token adulterado
     Quando um cliente anônimo envia "DELETE /api/v1/auth/account" sem cabeçalho Authorization
-    Ou com cabeçalho "Authorization: Bearer token-falso-adulterado"
+    Ou com cabeçalho "Authorization" contendo um token Bearer adulterado
     Então o sistema deve retornar HTTP 401 Unauthorized
     E o cabeçalho "WWW-Authenticate" deve conter "Bearer"
     E nenhuma alteração deve ser realizada no banco de dados

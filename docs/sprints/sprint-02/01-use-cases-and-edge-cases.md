@@ -166,7 +166,7 @@ Cenário: Acesso ao callback sem parâmetro state
 * **Camada Alvo:** Adaptador Web / Proteção Anti-CSRF
 ```gherkin
 Cenário: State retornado não confere com o cookie temporário oauth_state
-  Dado que o cookie temporário contém oauth_state="token-legitimo-123"
+  Dado que o cookie temporário "oauth_state" contém um valor legítimo emitido no fluxo
   Quando o atacante submeter o callback com "?state=token-forjado-999"
   Então a validação de igualdade constante de tempo (constant-time compare) falha
   E a requisição é abortada com HTTP 400 Bad Request ("Parâmetro de segurança state inválido")
